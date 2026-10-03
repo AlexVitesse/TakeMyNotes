@@ -25,6 +25,7 @@ Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
 UninstallDisplayIcon={app}\{#AppExe}
+SetupIconFile=ui\icon.ico
 UninstallDisplayName={#AppName}
 ; la app se cierra sola con --quit (ver [Code]); el Restart Manager no sabe preguntarle al widget
 ; si está grabando

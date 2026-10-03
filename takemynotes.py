@@ -1842,6 +1842,8 @@ class Widget:
         self._shown = None            # lo último dibujado, para repintar solo si cambió
         self._pressed = None          # tag apretado: se dibuja hundido hasta que suelten
         self._hot = False             # se apretó el atajo global (lo levanta otro hilo)
+        self._tray_ask = None         # pedido del icono de la bandeja (lo deja su hilo)
+        self._tray_rec = None         # recording que muestra el menú de la bandeja (ver _loop)
         self._tip = self._tip_tag = self._tip_job = None
         self._read_theme()
         self._draw()
@@ -1865,6 +1867,9 @@ class Widget:
         self.c.bind("<Leave>", lambda e: self._set_tip(None))
         threading.Thread(target=self._auto_retry, daemon=True).start()
         threading.Thread(target=self._hotkey, daemon=True).start()
+        self.tray = self._tray()
+        if self.tray:
+            threading.Thread(target=self.tray.run, daemon=True).start()
         # soundcard tarda ~1 s en importarse: dentro de _cap ese segundo faltaría al principio
         # del WAV de la primera grabación y los minutos quedarían corridos
         threading.Thread(target=lambda: __import__("soundcard"), daemon=True).start()
@@ -1885,6 +1890,45 @@ class Widget:
         while u.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
             if msg.message == 0x0312:                           # WM_HOTKEY
                 self._hot = True
+
+    # --- bandeja ---
+    def _tray(self):
+        """Icono en la bandeja: el widget no tiene botón en la barra de tareas (overrideredirect)
+        y sin esto no hay de dónde abrirlo si se escondió. Los clics llegan en el hilo de pystray:
+        solo dejan un pedido, lo atiende _loop."""
+        try:
+            import pystray
+            from PIL import Image
+        except Exception:
+            log.warning("sin icono en la bandeja", exc_info=True)
+            return None
+        ask = lambda a: (lambda *_: setattr(self, "_tray_ask", a))
+        menu = pystray.Menu(
+            pystray.MenuItem("Mostrar / ocultar", ask("vis"), default=True),   # clic izquierdo
+            pystray.MenuItem(lambda _: "Detener" if self.recording else "Grabar", ask("rec")),
+            pystray.MenuItem("Abrir sesiones", lambda *_: launch_window()),
+            pystray.MenuItem("Salir", ask("quit")))
+        return pystray.Icon("TakeMyNotes", Image.open(res("ui/icon.ico")), "TakeMyNotes", menu)
+
+    def _tray_tick(self):
+        """Atiende el pedido de la bandeja, y le avisa si cambió grabar/detener: pystray arma el
+        menú una vez y lo guarda, así que el texto no se entera solo (el atajo, el botón)."""
+        a, self._tray_ask = self._tray_ask, None
+        if a == "vis":
+            self.root.withdraw() if self.root.winfo_viewable() else self._show()
+        elif a == "rec":
+            self.toggle()
+        elif a == "quit":
+            self._quit()
+        if self.tray and self._tray_rec != self.recording:
+            self._tray_rec = self.recording
+            self.tray.title = "TakeMyNotes · grabando" if self.recording else "TakeMyNotes"
+            self.tray.update_menu()
+
+    def _show(self):
+        self.root.deiconify()
+        self.root.attributes("-topmost", True)
+        self._place()
 
     # --- tooltips ---
     def _tip_at(self, a, d):
@@ -2042,6 +2086,7 @@ class Widget:
         p = self._pal
         w = self.notes_win = tk.Toplevel(self.root)
         w.title("Notas de la sesión")
+        w.iconbitmap(res("ui/icon.ico"))
         w.attributes("-topmost", True)
         # 280 de alto con la barra de título: abajo no se mete debajo del notch
         x, y = self._beside(140 if self._vertical() else 170, 340, 280, 10)
@@ -2082,6 +2127,8 @@ class Widget:
         # after_idle y no destroy() directo: _quit corre dentro del <Button-1> de un item del
         # canvas, y destruir el canvas mientras Tk despacha ese evento corrompe la memoria de
         # Tcl ("alloc: invalid block", la app se cae con código 3 al cerrar con la ✕).
+        if self.tray:
+            self.tray.stop()          # si no, el icono queda huérfano en la bandeja
         self.root.after_idle(self.root.destroy)
 
     def _round(self, x1, y1, x2, y2, r, **kw):
@@ -2528,6 +2575,7 @@ class Widget:
         # mover el pill mientras grababa (parado no se repinta y por eso ahí sí andaba).
         if self._dragging:
             return self.root.after(500, self._loop)
+        self._tray_tick()
         if self._hot:                 # el atajo global, atendido acá: Tk solo desde su hilo
             self._hot = False
             self.toggle()
@@ -3813,7 +3861,15 @@ def selftest():
     w.toggle = lambda: toggles.append(1)
     w._hot = True; w._loop()
     assert not w._hot and toggles == [1]
+    w._tray_ask = "rec"; w._loop()                 # punto 2: la bandeja llega a toggle()
+    assert w._tray_ask is None and toggles == [1, 1]
     del w.toggle
+    w.root.deiconify(); w.root.update()
+    w._tray_ask = "vis"; w._loop(); w.root.update()
+    assert not w.root.winfo_viewable(), "vis oculta"
+    w._tray_ask = "vis"; w._loop(); w.root.update()
+    assert w.root.winfo_viewable(), "y vuelve a mostrar"
+    w.root.withdraw()
     w.recording, w.rec, w.jobs = False, None, 0
     assert w._take_notes() == ""                   # sin bloc abierto, no hay notas
     w._open_notes(); w.notes_win.withdraw()        # el bloc alimenta la sesión y queda vacío
@@ -3846,6 +3902,8 @@ def selftest():
     w.edge = "top"; w._place()
     # «Cerrar TakeMyNotes» manda WM_CLOSE: tiene que pasar por _quit, no destruir a lo bruto
     assert w.root.protocol("WM_DELETE_WINDOW"), "sin protocolo, WM_CLOSE cerraría grabando"
+    if w.tray:
+        w.tray.stop()
     w.root.destroy()
     logging.disable(logging.NOTSET)
     print("selftest ok")

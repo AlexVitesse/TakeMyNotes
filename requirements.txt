@@ -6,4 +6,5 @@ groq==0.37.1
 openai==1.99.1           # solo para Gemini: su endpoint es compatible con el de OpenAI,
                           # pero el SDK de groq arma otra ruta y le devuelve 404
 pywebview==6.2.1
-pillow==12.1.0            # solo ImageGrab, para las capturas de pantalla del widget
+pillow==12.1.0            # ImageGrab (capturas del widget) y la imagen del icono de la bandeja
+pystray==0.19.5           # icono en la bandeja: el widget no tiene botón en la barra de tareas
