@@ -5,6 +5,34 @@ El detalle y el *por qué* de cada decisión están en los mensajes de commit (`
 
 ## [Unreleased]
 
+## [1.0002] — 2026-10-02
+
+Fase 1 del plan del 02/10 (`docs/plan-2026-10-02.md`): grabación y widget.
+
+### Corregido
+
+- **Cambiar de audífonos a mitad de la reunión grababa silencio.** Se seguía grabando el
+  dispositivo de antes, que `soundcard` devuelve en ceros sin dar error (sesión
+  `20261002_170608`: 22 minutos perdidos). Ahora la grabación sigue al dispositivo por defecto
+  de Windows y avisa «audio → <nombre>». Si un dispositivo desaparece (USB, Bluetooth), el canal
+  ya no deja de grabar: rellena el hueco con silencio y sigue con el que quede.
+- Cortar el micrófono dejaba su audio más corto que el de la PC (los minutos de lo dicho después
+  quedaban adelantados). Ahora se graba silencio en ese tramo.
+
+### Agregado
+
+- Icono de la app y en la bandeja de Windows: mostrar/ocultar el widget, grabar o detener, abrir
+  las sesiones y salir.
+- «¿Grabo?»: si hablas 20 s, o hablan los dos lados de una llamada, sin estar grabando, el notch
+  te lo pregunta. Se apaga en Configuración.
+- El portable crea los accesos del Escritorio y de Inicio en el primer arranque. Configuración →
+  «Iniciar con Windows».
+
+### Cambiado
+
+- El widget, el bloc de notas y los tooltips no salen al compartir pantalla ni en grabaciones
+  o capturas. Por eso el widget ya no parpadea ni se pliega al tomar una captura.
+
 ## [1.0001] — 2026-10-02
 
 Primera versión con la numeración nueva: `1.NNNN`, un número más por cada fase que se cierra.
