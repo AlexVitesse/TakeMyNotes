@@ -301,10 +301,10 @@ class Recorder:
             self._cap_com(is_mic, path)
 
     def _cap_com(self, is_mic, path):
-        w, lost = _open_wav(path), None
+        w, lost = path and _open_wav(path), None     # sin path: solo mide (el «¿grabo?»)
 
         def gap():                            # tiempo sin dispositivo -> silencio
-            if not self.pause_evt.is_set():
+            if w and not self.pause_evt.is_set():
                 w.writeframes(bytes(2 * int((time.time() - lost) * SR)))
         try:
             while not self.stop_evt.is_set():
@@ -324,10 +324,12 @@ class Recorder:
                             if self.pause_evt.is_set():
                                 pass
                             elif is_mic and self.mute_evt.is_set():
-                                w.writeframes(bytes(2 * len(b)))   # ceros: el micro no se desalinea
+                                if w:                 # ceros: el micro no se desalinea
+                                    w.writeframes(bytes(2 * len(b)))
                             elif len(b):
                                 self._count(is_mic, b)
-                                w.writeframes(_to_i16(b))
+                                if w:
+                                    w.writeframes(_to_i16(b))
                             n += 1
                             if n % CHECK_BLOCKS == 0 and default_id(is_mic) != dev.id:
                                 break                 # cambió el default: reabrir
@@ -340,7 +342,8 @@ class Recorder:
             if lost:
                 gap()
         finally:
-            w.close()                     # finaliza cabecera WAV aunque el loop falle
+            if w:
+                w.close()                 # finaliza cabecera WAV aunque el loop falle
 
     def start(self):
         self.t1 = threading.Thread(target=self._cap, args=(True, self.mic_path), daemon=True)
@@ -360,6 +363,20 @@ class Recorder:
             if len(names) > 1:
                 out.append(f"{k}: " + " → ".join(names))
         return "; ".join(out)
+
+
+ASK_WINDOW = 30           # s de audio que mira el «¿grabo?»
+ASK_AGAIN = 600           # s antes de volver a preguntar si se sigue hablando sin grabar
+ASK_MSG = "¿Grabo? clic en ● o Ctrl+Shift+R"
+
+
+def meeting_hint(mic_s, loop_s):
+    """¿Parece una reunión sin grabar? Segundos de voz de cada canal en los últimos ASK_WINDOW.
+    Hablas tú (presencial, o una llamada donde hablas) o hablan los dos lados. Voz solo en la
+    PC (un video, música) no.
+    # ponytail: umbral por volumen. Cantar con música, o un video con el micro abierto y
+    # parlantes, también avisa; si molesta, subir los segundos o pedir alternancia."""
+    return mic_s >= 20 or (min(mic_s, loop_s) >= 3 and mic_s + loop_s >= 15)
 
 
 def idle_state(idle):
@@ -408,7 +425,8 @@ KEYS = {"key": "GROQ_API_KEY", "gemini_key": "GEMINI_API_KEY"}
 def load_settings():
     # keep_audio arranca en True: el audio es la única forma de auditar si la separación de
     # hablantes acertó, y se borra por sesión desde la pestaña Info de la ventana.
-    d = {"keep_audio": True, "label_speakers": True, "theme": "auto", "edge": "top", "key": "",
+    d = {"keep_audio": True, "label_speakers": True, "theme": "auto", "edge": "top",
+         "ask_record": True, "key": "",
          "gemini_key": "", "chat_model": "", "name": ""}
     raw = {}
     if os.path.exists(SETTINGS_PATH):
@@ -1712,6 +1730,41 @@ def launch_window(action=""):
     launch("--window")
 
 
+def startup_lnk():
+    """El acceso de la carpeta Inicio: el mismo que crea el instalador ({userstartup})."""
+    return os.path.join(os.environ.get("APPDATA", ""), "Microsoft", "Windows", "Start Menu",
+                        "Programs", "Startup", "TakeMyNotes.lnk")
+
+
+def make_lnk(*where):
+    """Accesos directos a la app en carpetas especiales de Windows ('Desktop', 'Startup'): el
+    Escritorio puede estar en OneDrive, por eso GetFolderPath. PowerShell + WScript.Shell: sin
+    dependencias."""
+    q = lambda s: s.replace("'", "''")
+    args = "" if getattr(sys, "frozen", False) else f'"{os.path.abspath(__file__)}"'
+    ps = "$w=New-Object -COM WScript.Shell;" + "".join(
+        f"$s=$w.CreateShortcut([Environment]::GetFolderPath('{d}')+'\\TakeMyNotes.lnk');"
+        f"$s.TargetPath='{q(sys.executable)}';$s.Arguments='{q(args)}';"
+        f"$s.WorkingDirectory='{q(BASE)}';$s.Save();" for d in where)
+    subprocess.run(["powershell", "-NoProfile", "-c", ps], creationflags=0x08000000, timeout=60)
+
+
+def portable_first_run():
+    """El instalador ofrece los accesos del Escritorio y de Inicio; el portable los crea solo la
+    primera vez. Portable = sin unins000.exe al lado. La marca va en settings.json: el .lnk no
+    sirve, porque si lo quitas en Configuración volvería a aparecer al arrancar."""
+    st = load_settings()
+    if (not getattr(sys, "frozen", False) or st.get("portable_lnk")
+            or os.path.exists(os.path.join(BASE, "unins000.exe"))):
+        return
+    try:
+        make_lnk("Desktop", "Startup")
+    except Exception:
+        log.warning("no se pudieron crear los accesos directos", exc_info=True)
+    st["portable_lnk"] = True
+    save_settings(st)
+
+
 # ---------- WIDGET nativo (Tkinter, transparente) ----------
 KEYCOLOR = "#0b0c0e"   # color-llave: se vuelve transparente
 LIGHT = {"pill": "#f5f5f7", "edge": "#d2d2d7", "ink": "#1d1d1f", "dim": "#7a7a7a",
@@ -1844,6 +1897,10 @@ class Widget:
         self._hot = False             # se apretó el atajo global (lo levanta otro hilo)
         self._tray_ask = None         # pedido del icono de la bandeja (lo deja su hilo)
         self._tray_rec = None         # recording que muestra el menú de la bandeja (ver _loop)
+        self.mon = None               # Recorder sin WAV que escucha sin grabar (ver _monitor)
+        self._ask_on = True           # «Avisarme si detecto una reunión sin grabar»
+        self._hist = __import__("collections").deque()   # (t, voz micro, voz PC) del monitor
+        self._asked = 0               # cuándo se preguntó «¿grabo?» por última vez
         self._tip = self._tip_tag = self._tip_job = None
         self._read_theme()
         self._draw()
@@ -1924,6 +1981,33 @@ class Widget:
             self._tray_rec = self.recording
             self.tray.title = "TakeMyNotes · grabando" if self.recording else "TakeMyNotes"
             self.tray.update_menu()
+
+    # --- «¿grabo?» (punto 9b) ---
+    def _monitor(self, on):
+        """Escucha sin grabar para avisar si hay una reunión. Reusa Recorder sin WAV: hereda el
+        seguir al dispositivo por defecto. Mientras se graba no: ahí manda el de la sesión. El
+        micro queda abierto (Windows muestra «micrófono en uso»): por eso se puede apagar."""
+        if on and not self.mon:
+            self.mon = Recorder(None, None)
+            self.mon.start()
+            self._hist.clear()
+        elif not on and self.mon:
+            self.mon.stop_evt.set()       # sin join: no trabar el clic de grabar
+            self.mon = None
+
+    def _ask_tick(self):
+        """Voz de los últimos ASK_WINDOW s: si parece reunión, pregunta (una vez cada ASK_AGAIN)."""
+        m, now, h = self.mon, time.time(), self._hist
+        h.append((now, m.mic_voice, m.loop_voice))
+        while now - h[0][0] > ASK_WINDOW:
+            h.popleft()
+        k = BLOCK / SR
+        if now - self._asked > ASK_AGAIN and meeting_hint((m.mic_voice - h[0][1]) * k,
+                                                           (m.loop_voice - h[0][2]) * k):
+            self._asked = now
+            self._flash(ASK_MSG, 8000)    # el label nuevo abre el notch (ver news en _loop)
+            if self.tray:
+                self.tray.title = "TakeMyNotes · ¿grabo?"
 
     def _show(self):
         self.root.deiconify()
@@ -2017,6 +2101,7 @@ class Widget:
         self._st_mtime = mt
         st = load_settings()
         self._pal = DARK if dark_mode(st.get("theme", "auto")) else LIGHT
+        self._ask_on = st.get("ask_record", True)
         edge = st.get("edge") if st.get("edge") in EDGES else "top"
         if edge != self.edge:
             self.edge = edge
@@ -2502,6 +2587,7 @@ class Widget:
 
     def toggle(self, idle_stop=False):
         if not self.recording:
+            self._monitor(False)              # los dispositivos son de la sesión
             os.makedirs(NOTAS, exist_ok=True)
             self.rec_id = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
             self.rec = Recorder(chan_path(self.rec_id, "mic"), chan_path(self.rec_id, "loop"))
@@ -2576,6 +2662,9 @@ class Widget:
         if self._dragging:
             return self.root.after(500, self._loop)
         self._tray_tick()
+        self._monitor(self._ask_on and not self.recording)
+        if self.mon:
+            self._ask_tick()
         if self._hot:                 # el atajo global, atendido acá: Tk solo desde su hilo
             self._hot = False
             self.toggle()
@@ -2639,14 +2728,24 @@ class Api:
                 "label_speakers": st.get("label_speakers", True),
                 "theme": theme, "dark": dark_mode(theme),   # resuelto acá: la UI no espera otra llamada
                 "edge": st.get("edge", "top"),
+                "startup": os.path.exists(startup_lnk()),
+                "ask_record": st.get("ask_record", True),
                 "name": st.get("name", ""), "key_set": bool(st.get("key")),
                 "gemini_set": bool(st.get("gemini_key")),
                 "chat_model": st.get("chat_model", ""),
                 "chat_model_def": GEMINI_CHAT if st.get("gemini_key") else CHAT}
 
     def save_settings(self, keep_audio, label_speakers, key, theme="auto", name=None,
-                      gemini_key=None, chat_model=None, edge=None):
+                      gemini_key=None, chat_model=None, edge=None, startup=None,
+                      ask_record=None):
         st = load_settings()
+        if ask_record is not None:
+            st["ask_record"] = bool(ask_record)
+        if startup is not None and bool(startup) != os.path.exists(startup_lnk()):
+            try:
+                make_lnk("Startup") if startup else os.remove(startup_lnk())
+            except Exception:
+                log.warning("iniciar con Windows", exc_info=True)
         st["keep_audio"] = bool(keep_audio)
         st["label_speakers"] = bool(label_speakers)
         st["theme"] = theme if theme in ("auto", "light", "dark") else "auto"
@@ -3299,7 +3398,8 @@ def selftest():
     NOTAS = tempfile.mkdtemp()
     SETTINGS_PATH = os.path.join(NOTAS, "settings.json")
 
-    save_settings({"keep_audio": True, "label_speakers": False, "theme": "light", "key": "gsk_x"})
+    save_settings({"keep_audio": True, "label_speakers": False, "theme": "light", "key": "gsk_x",
+                   "ask_record": False})   # el widget del test no abre el micro real
     st = load_settings()                     # ida y vuelta por disco, con la key cifrada
     assert st["key"] == "gsk_x" and st["keep_audio"] and not st["label_speakers"]
     assert dark_mode("dark") and not dark_mode("light")
@@ -3864,6 +3964,20 @@ def selftest():
     w._tray_ask = "rec"; w._loop()                 # punto 2: la bandeja llega a toggle()
     assert w._tray_ask is None and toggles == [1, 1]
     del w.toggle
+    # 9b: «¿grabo?» con contadores falsos (bloques con voz del monitor)
+    assert not meeting_hint(0, 30), "voz solo en la PC (un video) no avisa"
+    assert meeting_hint(20, 0) and not meeting_hint(19, 0)
+    assert meeting_hint(8, 8) and not meeting_hint(1, 25)
+    blk = SR / BLOCK                               # bloques por segundo
+    w.mon, w._asked = ns(mic_voice=0, loop_voice=0), 0
+    w._hist.clear(); w._ask_tick(); assert w.label == ""
+    w.mon.mic_voice = int(20 * blk) + 1
+    w._ask_tick(); assert w.label == ASK_MSG, "20 s hablando sin grabar"
+    w._clear(ASK_MSG); w.mon.mic_voice += int(25 * blk)
+    w._ask_tick(); assert w.label == "", "no repite antes de ASK_AGAIN"
+    w._asked -= ASK_AGAIN + 1
+    w._ask_tick(); assert w.label == ASK_MSG, "pasado ASK_AGAIN, sí"
+    w._clear(ASK_MSG); w.mon = None
     w.root.deiconify(); w.root.update()
     w._tray_ask = "vis"; w._loop(); w.root.update()
     assert not w.root.winfo_viewable(), "vis oculta"
@@ -3926,6 +4040,7 @@ if __name__ == "__main__":
             if win:
                 window_main()
             elif take_lock(WIDGET_MUTEX):   # el handle vive lo que vive el proceso: lo suelta el SO
+                threading.Thread(target=portable_first_run, daemon=True).start()
                 Widget().run()
             else:
                 log.info("ya hay un widget abierto")   # abrir la app dos veces no da dos pills

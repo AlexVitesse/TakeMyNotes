@@ -294,5 +294,10 @@ assert.strictEqual(els['#ta'].value.match(/— \d\d:\d\d —/g).length, 2);
   assert.strictEqual(api.getEdge(), 'left', 'cancelar deshace la posición elegida');
   api.setEdge('bottom'); await api.saveSettings();
   assert.strictEqual(savedArgs[7], 'bottom', 'save_settings recibe el borde (8.º argumento)');
+  // «Iniciar con Windows» y «¿grabo?»: los interruptores llegan a save_settings (9.º y 10.º)
+  api.openSettings(); await new Promise(r => setTimeout(r, 0));
+  els['#sw4'].onclick(); els['#sw3'].onclick(); await api.saveSettings();
+  assert.deepStrictEqual(savedArgs.slice(8), [true, false], 'startup y ask_record');
+  assert.ok(els['#sw3'].className.includes('on') && !els['#sw4'].className.includes('on'));
   console.log('check ui ok');
 })();

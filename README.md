@@ -48,6 +48,9 @@ estorba y abre la ventana grande solo cuando la necesitas. Todo queda en tu disc
 - **Invisible al compartir pantalla**: el widget no sale en Zoom, Meet, Teams, grabadores ni en Win+Shift+S; solo lo ves tú.
 - **Notas manuales en vivo** que la IA fusiona con la transcripción.
 - **Ctrl+Shift+R** graba y detiene desde cualquier app.
+- **¿Grabo?**: si hablas 20 s (o hablan los dos lados de una llamada) sin grabar, el notch te lo pregunta.
+- **Icono en la bandeja**: mostrar u ocultar el widget, grabar, abrir las sesiones y salir.
+- **Portable**: el primer arranque crea los accesos del Escritorio y de Inicio («Iniciar con Windows» en Configuración).
 - **Aviso de inactividad**: 5 min sin voz → *¿seguir?*; 2 min más → detiene y transcribe.
 - **Grabar la siguiente** mientras la anterior se transcribe.
 
