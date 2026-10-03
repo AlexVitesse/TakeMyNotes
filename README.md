@@ -41,9 +41,11 @@ estorba y abre la ventana grande solo cuando la necesitas. Todo queda en tu disc
 
 ### 🎧 Captura
 - **Micro + audio del sistema** a la vez (WASAPI loopback, sin cables virtuales).
+- **Sigue al audio de Windows**: si conectas audífonos a mitad de la reunión, la grabación se pasa a ellos.
 - **Cortar tu micro** o **pausar** sin parar la grabación.
 - **Nivel de audio en vivo** por canal, y aviso si uno lleva un minuto sin señal.
 - **Capturas de pantalla** de todos los monitores, colgadas de la sesión.
+- **Invisible al compartir pantalla**: el widget no sale en Zoom, Meet, Teams, grabadores ni en Win+Shift+S; solo lo ves tú.
 - **Notas manuales en vivo** que la IA fusiona con la transcripción.
 - **Ctrl+Shift+R** graba y detiene desde cualquier app.
 - **Aviso de inactividad**: 5 min sin voz → *¿seguir?*; 2 min más → detiene y transcribe.

@@ -1737,6 +1737,21 @@ def work_area():
     return r.left, r.top, r.right, r.bottom
 
 
+WDA_EXCLUDEFROMCAPTURE = 0x11
+
+
+def hide_from_capture(win):
+    """Que la ventana no salga al compartir pantalla ni en grabaciones (Windows 10 2004+). Se
+    ve igual en el monitor propio. El HWND real del toplevel es el padre del que da Tk."""
+    try:
+        win.update_idletasks()
+        hwnd = ctypes.windll.user32.GetParent(win.winfo_id())
+        if not ctypes.windll.user32.SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE):
+            log.warning("SetWindowDisplayAffinity falló: el widget se ve al compartir pantalla")
+    except Exception:
+        log.warning("no se pudo ocultar de capturas", exc_info=True)
+
+
 def in_pill(x, y, w, h, r):
     """¿(x, y) cae dentro del pill redondeado? Lo usa selftest para verificar que ningún halo de
     botón se salga por una esquina: el ✕ apretado se salía 2 px y se veía como un mordisco.
@@ -1830,6 +1845,7 @@ class Widget:
         self._tip = self._tip_tag = self._tip_job = None
         self._read_theme()
         self._draw()
+        hide_from_capture(self.root)
         self._btn("rec", self.toggle)
         self._btn("pause", self._pause)
         self._btn("mic", self._mute)
@@ -1915,6 +1931,7 @@ class Widget:
         w.update_idletasks()
         x, y = self._beside(self._ax(tag), w.winfo_reqwidth(), w.winfo_reqheight(), 4)
         w.geometry(f"+{x}+{y}")
+        hide_from_capture(w)
 
     # --- botones ---
     def _btn(self, tag, fn):
@@ -2037,6 +2054,7 @@ class Widget:
         self.notes_box.pack(fill="both", expand=True)
         self.notes_box.focus_set()
         w.protocol("WM_DELETE_WINDOW", lambda: w.withdraw())   # withdraw, no destroy: el texto vive
+        hide_from_capture(w)
 
     def _take_notes(self):
         """Texto actual y vacía el bloc: se va con la sesión. Solo desde el hilo de UI (Tk)."""
@@ -2383,25 +2401,17 @@ class Widget:
 
     def _shot(self):
         """Captura del escritorio a notas/<sid>_shotNN.png. Solo grabando: fuera de una sesión no
-        hay dónde colgarla. Va en el hilo de UI a propósito (~200 ms): la alternativa era tocar
-        Tk desde un hilo de fondo para esconder el widget, y eso no se puede."""
+        hay dónde colgarla. El widget no sale en ella (hide_from_capture): no hace falta
+        esconderlo, y así no parpadea ni se pliega al capturar."""
         if not (self.recording and self.rec_id):
             return
         sid, n = self.rec_id, len(shots(self.rec_id)) + 1
-        x, y = self.root.winfo_x(), self.root.winfo_y()
-        self.root.withdraw(); self.root.update()   # que el propio widget no salga en la captura
         try:
             grab_png(os.path.join(NOTAS, f"{sid}_shot{n:02d}.png"))
             msg = f"captura {n} ✓"
         except Exception:
             log.exception("captura de pantalla")
             msg = "error en la captura"
-        finally:
-            # deiconify puede no devolver el topmost ni la posición de una overrideredirect:
-            # se reponen las dos, que es más corto que averiguar cuándo pasa
-            self.root.deiconify()
-            self.root.attributes("-topmost", True)
-            self.root.geometry(f"+{x}+{y}")
         self._flash(msg, 2500)
 
     def _auto_retry(self):
@@ -3712,6 +3722,7 @@ def selftest():
         del sys.modules["soundcard"]
 
     w = Widget(); w.root.withdraw()                # oculto: sin parpadeo en pantalla
+    hide_from_capture(w.root)                      # punto 1: no lanza (ya lo llamó __init__)
     assert w._pal is LIGHT                         # el tema sale de settings.json (light arriba)
     w.label = "captura 1 ✓"                        # mensaje efímero de una captura
     w._loop(); assert w._shown[:10] == (False, "captura 1 ✓", "", False, None, False, 0, False,
