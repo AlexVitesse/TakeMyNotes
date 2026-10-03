@@ -224,15 +224,49 @@ def grab_png(path):
             u.SetThreadDpiAwarenessContext(old)
 
 
+CHECK_BLOCKS = 16         # cada cuántos bloques (~128 ms c/u, ~2 s) se mira si cambió el default
+
+
+@contextmanager
+def com_mta():
+    """soundcard inicializa COM solo en el hilo que lo importa: otro hilo que lo use tiene que
+    hacerlo él, o falla con 0x800401f0 apenas muere el hilo del import (la 2.ª grabación).
+    El import va antes: si encuentra COM ya inicializado (S_FALSE) lo toma como error."""
+    import soundcard  # noqa: F401
+    ole = ctypes.windll.ole32
+    hr = ole.CoInitializeEx(None, 0)          # COINIT_MULTITHREADED
+    try:
+        yield
+    finally:
+        if hr >= 0:
+            ole.CoUninitialize()
+
+
+def default_device(is_mic):
+    """El micrófono por defecto, o el loopback del parlante por defecto. Por id y no por nombre:
+    dos dispositivos pueden llamarse igual."""
+    import soundcard as sc
+    if is_mic:
+        return sc.default_microphone()
+    return sc.get_microphone(id=sc.default_speaker().id, include_loopback=True)
+
+
+def default_id(is_mic):
+    import soundcard as sc
+    return (sc.default_microphone() if is_mic else sc.default_speaker()).id
+
+
 class Recorder:
     """Escribe micro y loopback a WAV en disco en vivo (a prueba de crash)."""
     def __init__(self, mic_path, loop_path):
         self.stop_evt = threading.Event()
         self.pause_evt = threading.Event()    # pausado: se sigue leyendo, no se escribe
-        self.mute_evt = threading.Event()     # micro cortado: igual, pero solo ese canal
+        self.mute_evt = threading.Event()     # micro cortado: se escriben ceros en ese canal
         self.mic_off = False                  # se cortó el micro en algún momento (para el aviso)
         self.mic_path, self.loop_path = mic_path, loop_path
         self.errors = []
+        self.devices = []                     # (t, is_mic, nombre) cada vez que se abre uno
+        self.lost = {}                        # is_mic -> desde cuándo no hay dispositivo
         # bloques con voz y bloques escritos, por canal: el pico de toda la sesión no sirve
         # de guarda, un solo chasquido lo deja alto para siempre (ver rms)
         self.mic_voice = self.mic_blocks = self.loop_voice = self.loop_blocks = 0
@@ -241,45 +275,91 @@ class Recorder:
         # audio?" se contestaba al terminar la reunión, con una hora grabada del canal equivocado
         self.mic_level = self.loop_level = 0.0
 
-    def _cap(self, device, path, is_mic):
-        w = _open_wav(path)
+    def _count(self, is_mic, b):
+        lv = rms(b)
+        voz = lv > VOICE
+        if voz:
+            self.last_sound = time.time()   # dos hilos, un float: gana el reciente
+        if is_mic:
+            self.mic_blocks += 1
+            self.mic_voice += voz
+            self.mic_level = lv
+        else:
+            self.loop_blocks += 1
+            self.loop_voice += voz
+            self.loop_level = lv
+
+    def _cap(self, is_mic, path):
+        """Graba el dispositivo POR DEFECTO de Windows, no el que lo era al empezar: al conectar
+        unos audífonos, Windows (y Zoom) se pasan a ellos y el viejo queda en ceros sin dar error
+        (soundcard devuelve silencio si no llegan frames: sesión 20261002_170608, 22 min
+        perdidos). Cada CHECK_BLOCKS se compara el default y si cambió se reabre. Si el
+        dispositivo desaparece (USB/Bluetooth fuera) también se reabre, rellenando con ceros el
+        hueco: el WAV tiene que durar lo mismo que el reloj, o los minutos de las capturas y de
+        la transcripción dejan de coincidir."""
+        with com_mta():
+            self._cap_com(is_mic, path)
+
+    def _cap_com(self, is_mic, path):
+        w, lost = _open_wav(path), None
+
+        def gap():                            # tiempo sin dispositivo -> silencio
+            if not self.pause_evt.is_set():
+                w.writeframes(bytes(2 * int((time.time() - lost) * SR)))
         try:
-            with device.recorder(samplerate=SR, channels=1, blocksize=BLOCK) as r:
-                while not self.stop_evt.is_set():
-                    b = r.record(numframes=BLOCK)
-                    if self.pause_evt.is_set() or (is_mic and self.mute_evt.is_set()):
-                        continue          # hay que drenar igual: si no, el device se atrasa
-                    if len(b):
-                        lv = rms(b)
-                        voz = lv > VOICE
-                        if voz:
-                            self.last_sound = time.time()   # dos hilos, un float: gana el reciente
-                        if is_mic:
-                            self.mic_blocks += 1
-                            self.mic_voice += voz
-                            self.mic_level = lv
-                        else:
-                            self.loop_blocks += 1
-                            self.loop_voice += voz
-                            self.loop_level = lv
-                        w.writeframes(_to_i16(b))
-        except Exception as e:
-            self.errors.append(str(e))    # el str y no la excepción: el traceback retiene el frame
-            log.exception("captura de audio: %s", path)
+            while not self.stop_evt.is_set():
+                try:
+                    dev = default_device(is_mic)
+                    name = dev.name
+                    with dev.recorder(samplerate=SR, channels=1, blocksize=BLOCK) as r:
+                        if lost:
+                            gap()
+                            lost = None
+                            self.lost.pop(is_mic, None)
+                        self.devices.append((time.time(), is_mic, name))
+                        log.info("grabando %s: %s", "micro" if is_mic else "PC", name)
+                        n = 0
+                        while not self.stop_evt.is_set():
+                            b = r.record(numframes=BLOCK)   # hay que drenar siempre: si no, se atrasa
+                            if self.pause_evt.is_set():
+                                pass
+                            elif is_mic and self.mute_evt.is_set():
+                                w.writeframes(bytes(2 * len(b)))   # ceros: el micro no se desalinea
+                            elif len(b):
+                                self._count(is_mic, b)
+                                w.writeframes(_to_i16(b))
+                            n += 1
+                            if n % CHECK_BLOCKS == 0 and default_id(is_mic) != dev.id:
+                                break                 # cambió el default: reabrir
+                except Exception as e:
+                    if not lost:
+                        lost = self.lost[is_mic] = time.time()
+                        self.errors.append(str(e))   # el str: el traceback retiene el frame
+                        log.exception("captura de audio: %s", path)
+                    self.stop_evt.wait(1)             # sin dispositivo: probar cada segundo
+            if lost:
+                gap()
         finally:
             w.close()                     # finaliza cabecera WAV aunque el loop falle
 
     def start(self):
-        import soundcard as sc
-        mic = sc.default_microphone()
-        spk = sc.get_microphone(id=str(sc.default_speaker().name), include_loopback=True)
-        self.t1 = threading.Thread(target=self._cap, args=(mic, self.mic_path, True), daemon=True)
-        self.t2 = threading.Thread(target=self._cap, args=(spk, self.loop_path, False), daemon=True)
+        self.t1 = threading.Thread(target=self._cap, args=(True, self.mic_path), daemon=True)
+        self.t2 = threading.Thread(target=self._cap, args=(False, self.loop_path), daemon=True)
         self.t1.start(); self.t2.start()
 
     def finish(self):
         self.stop_evt.set()
         self.t1.join(); self.t2.join()
+
+    def switches(self):
+        """'PC: Altavoces → Audífonos X' por cada canal que cambió de dispositivo, o ''."""
+        out = []
+        for is_mic, k in ((True, "micro"), (False, "PC")):
+            names = [n for _, m, n in self.devices if m == is_mic]
+            names = [n for i, n in enumerate(names) if not i or n != names[i - 1]]
+            if len(names) > 1:
+                out.append(f"{k}: " + " → ".join(names))
+        return "; ".join(out)
 
 
 def idle_state(idle):
@@ -1735,6 +1815,7 @@ class Widget:
         self._news = None             # lo último que hubo que mostrar: si cambia, _peek()
         self.recording = False
         self.rec = self.rec_id = None
+        self._ndev = 0                # dispositivos de audio ya vistos (ver _dev_change)
         self.t0 = 0
         self.pause_t0 = 0             # instante en que se pausó (0 = grabando normal)
         self.jobs = 0                 # transcripciones en curso o en cola en este proceso
@@ -1768,6 +1849,9 @@ class Widget:
         self.c.bind("<Leave>", lambda e: self._set_tip(None))
         threading.Thread(target=self._auto_retry, daemon=True).start()
         threading.Thread(target=self._hotkey, daemon=True).start()
+        # soundcard tarda ~1 s en importarse: dentro de _cap ese segundo faltaría al principio
+        # del WAV de la primera grabación y los minutos quedarían corridos
+        threading.Thread(target=lambda: __import__("soundcard"), daemon=True).start()
         self._loop()                  # el primer tick hace _peek(): se ve que arrancó
         self._hover()
 
@@ -2004,7 +2088,11 @@ class Widget:
         """Aviso en vivo de canal mudo: NOSIGNAL s grabando sin UN bloque con voz desde el
         arranque. Antes esto se sabía al terminar, con la reunión ya perdida."""
         r = self.rec
-        if not (self.recording and r) or self.pause_t0 or time.time() - self.t0 < NOSIGNAL:
+        if not (self.recording and r) or self.pause_t0:
+            return ""
+        if any(time.time() - t > 5 for t in list(r.lost.values())):
+            return "sin dispositivo de audio"
+        if time.time() - self.t0 < NOSIGNAL:
             return ""
         if not r.loop_voice:
             return "sin audio de la PC"
@@ -2277,8 +2365,8 @@ class Widget:
 
     def _mute(self):
         """Corta TU micro sin parar la reunión (los demás se siguen grabando por el loopback).
-        Igual que la pausa, el canal se sigue leyendo pero no se escribe: ese tramo no existe ni
-        en el audio ni en la transcripción, así que tampoco se sube a Groq."""
+        El canal se sigue leyendo y se escriben ceros: el WAV del micro dura lo mismo que el
+        del loopback (si no, los minutos de lo que se diga después quedan adelantados)."""
         if not (self.recording and self.rec):
             return
         if self.rec.mute_evt.is_set():
@@ -2365,7 +2453,7 @@ class Widget:
             except Exception:
                 log.exception("no se pudo abrir el audio")
                 self.rec = None; self.label = "error audio"; self._draw(); return
-            self.recording = True; self.t0 = time.time(); self.pause_t0 = 0
+            self.recording = True; self.t0 = time.time(); self.pause_t0 = 0; self._ndev = 0
             self.label = self.idle = ""; self._draw()
         else:
             self.recording = False; self.idle = ""; self.pause_t0 = 0
@@ -2397,6 +2485,8 @@ class Widget:
                  ("audio de la PC mudo", loop_silent)) if silent]
         if rec.errors:
             warn.append("error de captura de audio")
+        if rec.switches():
+            warn.append(f"cambió el audio a mitad ({rec.switches()})")
         if idle_stop:
             warn.append("detenida por inactividad")
         # La hora de la sesión es la de INICIO, que es justo lo que ya lleva el sid. Esto se
@@ -2409,6 +2499,14 @@ class Widget:
                        "transcript": "", "notes": notes, "summary": "", "chat": [],
                        "warn": ", ".join(warn),
                        "mic_silent": mic_silent, "loop_silent": loop_silent})
+
+    def _dev_change(self):
+        """Grabar siguió al audio nuevo (punto 0 del plan del 02/10): que se vea."""
+        devs, seen = self.rec.devices, self._ndev
+        self._ndev = len(devs)
+        for _, m, name in devs[seen:]:
+            if any(x[1] == m for x in devs[:seen]):
+                self._flash(f"audio → {name.split(' (')[0][:24]}", 4000)
 
     def _loop(self):
         """Único sitio que dibuja fuera de los clics: Tk no es thread-safe, así que los hilos
@@ -2424,6 +2522,7 @@ class Widget:
             self._hot = False
             self.toggle()
         if self.recording and self.rec:
+            self._dev_change()
             # en pausa nadie habla por definición: no dispara el aviso ni el auto-stop
             self.idle = "" if self.pause_t0 else idle_state(time.time() - self.rec.last_sound)
             if self.idle == "stop":       # nadie contestó al aviso: cerrar y transcribir lo grabado
@@ -2786,21 +2885,17 @@ class Api:
     def test_audio(self, secs=5):
         """¿Entra audio por los dos canales? Unos segundos de cada uno, sin guardar nada: el
         aviso de canal mudo llega al terminar la reunión, y esto lo adelanta a antes de grabar."""
-        import soundcard as sc
-        devs = {"mic": sc.default_microphone(),
-                "loop": sc.get_microphone(id=str(sc.default_speaker().name),
-                                          include_loopback=True)}
         out = {}
 
         def cap(k):
             try:
-                with devs[k].recorder(samplerate=SR, channels=1, blocksize=BLOCK) as r:
+                with com_mta(), default_device(k == "mic").recorder(samplerate=SR, channels=1, blocksize=BLOCK) as r:
                     lv = max(rms(r.record(numframes=BLOCK)) for _ in range(SR * secs // BLOCK))
                 out[k] = {"level": round(lv, 4), "ok": lv > VOICE}
             except Exception as e:
                 log.warning("prueba de audio %s", k, exc_info=True)
                 out[k] = {"level": 0, "ok": False, "msg": str(e)[:120]}
-        ts = [threading.Thread(target=cap, args=(k,)) for k in devs]
+        ts = [threading.Thread(target=cap, args=(k,)) for k in ("mic", "loop")]
         for t in ts:
             t.start()
         for t in ts:
@@ -3543,6 +3638,79 @@ def selftest():
     do_transcription("noexiste")                          # 3.1: borrada antes de arrancar
     globals()["Groq"], globals()["_env_key"] = groq_real, env_real
 
+    # punto 0 (02/10): grabar sigue al dispositivo POR DEFECTO, sin dispositivo rellena ceros y
+    # el mute escribe ceros (el micro no se desalinea del loopback)
+    fsc = __import__("types").ModuleType("soundcard")
+
+    class Dev:
+        def __init__(s, id, tone):
+            s.id = s.name = id
+            s.tone = tone
+
+        def recorder(s, **kw):
+            return s
+
+        def __enter__(s):
+            return s
+
+        def __exit__(s, *a):
+            pass
+
+        def record(s, numframes):
+            fsc.blocks += 1
+            if fsc.blocks == fsc.boom:
+                fsc.down = time.time() + 0.5           # y medio segundo sin dispositivo
+                raise RuntimeError("AUDCLNT_E_DEVICE_INVALIDATED")
+            if fsc.blocks == fsc.mute:
+                rec.mute_evt.set()
+            if fsc.blocks == fsc.mute + 3:
+                rec.mute_evt.clear()
+            if fsc.blocks >= fsc.stop:
+                rec.stop_evt.set()
+            return np.full((numframes, 1), s.tone, "float32")
+
+    A, B = Dev("Altavoces", 0.1), Dev("Audífonos X (Bluetooth)", 0.3)
+
+    def spk():
+        fsc.calls += 1
+        if time.time() < fsc.down:
+            raise RuntimeError("no hay parlante")
+        return B if fsc.calls > fsc.switch else A
+    fsc.default_speaker, fsc.default_microphone = spk, lambda: A
+    fsc.get_microphone = lambda id, include_loopback=False: {A.id: A, B.id: B}[id]
+    sc_real = sys.modules.get("soundcard")
+    sys.modules["soundcard"] = fsc
+
+    def grabar(is_mic, stop, switch=99, boom=0, mute=0):
+        nonlocal rec
+        fsc.blocks = fsc.calls = fsc.down = 0
+        fsc.stop, fsc.switch, fsc.boom, fsc.mute = stop, switch, boom, mute
+        p = os.path.join(NOTAS, "_cap.wav")
+        rec = Recorder(p, p)
+        rec._cap(is_mic, p)
+        with wave.open(p, "rb") as f:
+            return np.frombuffer(f.readframes(f.getnframes()), "<i2")
+    rec = None
+    x = grabar(False, 64, switch=2)                    # A hasta el bloque 32, después B
+    assert len(x) == 64 * BLOCK
+    assert abs(x[:32 * BLOCK] - 3277).max() < 2 and abs(x[32 * BLOCK:] - 9830).max() < 2
+    assert [d[2] for d in rec.devices] == ["Altavoces", "Audífonos X (Bluetooth)"]
+    assert rec.switches() == "PC: Altavoces → Audífonos X (Bluetooth)"
+    logging.disable(logging.CRITICAL)                  # el log.exception es parte de la prueba
+    x = grabar(False, 10, boom=3)                      # se cae en el 3, vuelve al ~1 s
+    logging.disable(logging.NOTSET)
+    hueco = len(x) - 9 * BLOCK                         # 2 bloques antes + 7 después
+    assert 0.8 * SR < hueco < 1.5 * SR, hueco / SR
+    assert not x[2 * BLOCK:2 * BLOCK + hueco].any() and len(rec.errors) == 1
+    assert len(rec.devices) == 2 and not rec.lost and rec.switches() == ""
+    x = grabar(True, 10, mute=4)                       # micro cortado en los bloques 4 a 6
+    assert len(x) == 10 * BLOCK, "con mute el micro tiene que medir lo mismo"
+    assert not x[3 * BLOCK:6 * BLOCK].any() and x[:3 * BLOCK].all() and x[6 * BLOCK:].all()
+    if sc_real:
+        sys.modules["soundcard"] = sc_real
+    else:
+        del sys.modules["soundcard"]
+
     w = Widget(); w.root.withdraw()                # oculto: sin parpadeo en pantalla
     assert w._pal is LIGHT                         # el tema sale de settings.json (light arriba)
     w.label = "captura 1 ✓"                        # mensaje efímero de una captura
@@ -3584,6 +3752,15 @@ def selftest():
 
     w.recording, w.rec, w.t0 = True, Recorder("m.wav", "l.wav"), time.time() - 5.5
     w._loop()
+    # cambió el dispositivo: se avisa; sin dispositivo más de 5 s, también
+    w.rec.devices += [(0, True, "Mic"), (0, False, "Altavoces")]
+    w._loop(); assert w.label == ""
+    w.rec.devices.append((0, False, "Audífonos X (Bluetooth)"))
+    w._loop(); assert w.label == "audio → Audífonos X", w.label
+    w._clear(w.label)
+    w.rec.lost[False] = time.time() - 6
+    assert w._no_signal() == "sin dispositivo de audio"
+    w.rec.lost.clear()
     w._mute()                                      # micro cortado: solo ese canal deja de escribir
     assert w.rec.mute_evt.is_set() and w.rec.mic_off and w._muted()
     w._loop(); assert w._shown[7] is True          # y el tachado se ve
