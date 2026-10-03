@@ -5,6 +5,10 @@ El detalle y el *por qué* de cada decisión están en los mensajes de commit (`
 
 ## [Unreleased]
 
+## [1.0001] — 2026-10-02
+
+Primera versión con la numeración nueva: `1.NNNN`, un número más por cada fase que se cierra.
+
 ### Cambiado
 
 - El widget es un notch pegado a un borde de la pantalla (arriba por defecto), estilo codenotch: plegado a una pestañita, se
