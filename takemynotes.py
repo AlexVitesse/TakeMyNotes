@@ -72,7 +72,11 @@ AUTO_RETRIES = 5          # intentos automáticos por sesión: una key mala no r
 
 BASE = (os.path.dirname(sys.executable) if getattr(sys, "frozen", False)
         else os.path.dirname(os.path.abspath(__file__)))
-NOTAS = os.path.join(BASE, "notas")
+# notas/ es la bóveda (se abre en Obsidian): Empresa/Proyecto/… con lo publicado. Lo interno de
+# la app (JSON de trabajo, audio, capturas sin publicar, índice, logs) vive en notas/.app, que
+# Obsidian no muestra por empezar con punto. Las rutas de los eventos van relativas a LIB.
+LIB = os.path.join(BASE, "notas")
+NOTAS = os.path.join(LIB, ".app")
 SETTINGS_PATH = os.path.join(BASE, "settings.json")
 ACTION = os.path.join(BASE, ".action")     # el widget le pide algo a la ventana (abrir ⚙)
 
@@ -202,6 +206,38 @@ def shots(sid):
     pre = f"{sid}_shot"
     return sorted(os.path.join(NOTAS, f) for f in os.listdir(NOTAS)
                   if f.startswith(pre) and f.endswith(".png"))
+
+
+APP_FILE = re.compile(r"(\d{8}_\d{6}(_shot\d+\.png|\.json|\.json\.bak|\.wav|\.md)|_.+\.wav|\.search\.db"
+                      r"|takemynotes-\w+\.log(\.\d+)?)$")
+
+
+def migrate_app_dir():
+    """Hasta la 1.0002 todo vivía suelto en notas/: lo pasa a notas/.app. Las capturas viejas
+    quedan como eventos sin offset (no se sabe en qué minuto se tomaron) y con la hora del
+    archivo. Idempotente: sin nada en la raíz no hace nada. Bajo el mutex de _patch para que el
+    widget y la ventana no la corran a la vez. Un log abierto por el otro proceso no se puede
+    mover: queda, y lo mueve la próxima."""
+    if not os.path.isdir(LIB):
+        return
+    with _patch_lock():
+        os.makedirs(NOTAS, exist_ok=True)
+        for f in os.listdir(LIB):
+            if APP_FILE.match(f) and os.path.isfile(os.path.join(LIB, f)):
+                try:
+                    _replace(os.path.join(LIB, f), os.path.join(NOTAS, f))
+                except OSError:
+                    pass
+        for s in iter_sessions():
+            if "events" in s:
+                continue
+            s["events"] = [
+                {"id": f"E{i:03d}", "type": "capture", "offset": None,
+                 "captured_at": datetime.datetime.fromtimestamp(os.path.getmtime(p)).astimezone()
+                                .isoformat(timespec="seconds"),
+                 "during_session": True, "file": ".app/" + os.path.basename(p)}
+                for i, p in enumerate(shots(s["id"]), 1)]
+            store_session(s)
 
 
 def grab_png(path):
@@ -2571,7 +2607,7 @@ class Widget:
         name = f"{sid}_shot{n:02d}.png"
         try:
             grab_png(os.path.join(NOTAS, name))
-            self._event("capture", file=name)
+            self._event("capture", file=".app/" + name)   # relativo a LIB, como al publicarse
             msg = f"captura {n} ✓"
         except Exception:
             log.exception("captura de pantalla")
@@ -3430,10 +3466,32 @@ def selftest():
     assert _stale(busy) and _view(busy)["stage"] == ""   # un resumen huérfano no gira para siempre
     assert not _stale({"status": "done", "stage": "", "pid": 999999999})
 
-    global NOTAS, SETTINGS_PATH              # todo de juguete, no toca las notas reales
+    global LIB, NOTAS, SETTINGS_PATH         # todo de juguete, no toca las notas reales
     import tempfile
-    NOTAS = tempfile.mkdtemp()
-    SETTINGS_PATH = os.path.join(NOTAS, "settings.json")
+
+    # 4: lo que estaba suelto en notas/ pasa a notas/.app y las capturas viejas a eventos
+    LIB = tempfile.mkdtemp(); NOTAS = os.path.join(LIB, ".app")
+    store_session({"id": "20260101_100000", "name": "vieja"})
+    for f in ("20260101_100000.json", "20260101_100000.wav", "20260101_100000_shot01.png",
+              "20260101_100000_shot02.png", "takemynotes-widget.log", "mio.txt"):
+        src = os.path.join(NOTAS, f)
+        if not os.path.exists(src):
+            open(src, "w").close()
+        os.replace(src, os.path.join(LIB, f))
+    migrate_app_dir()
+    assert sorted(os.listdir(LIB)) == [".app", "mio.txt"], os.listdir(LIB)
+    s_ = load_session("20260101_100000")
+    assert [(e["id"], e["offset"], e["file"]) for e in s_["events"]] == [
+        ("E001", None, ".app/20260101_100000_shot01.png"),
+        ("E002", None, ".app/20260101_100000_shot02.png")], s_["events"]
+    assert os.path.exists(os.path.join(LIB, s_["events"][1]["file"]))
+    antes = {f: os.path.getmtime(os.path.join(NOTAS, f)) for f in os.listdir(NOTAS)}
+    migrate_app_dir()                                   # otra vez: no cambia nada
+    assert antes == {f: os.path.getmtime(os.path.join(NOTAS, f)) for f in os.listdir(NOTAS)}
+
+    LIB = tempfile.mkdtemp(); NOTAS = os.path.join(LIB, ".app")
+    os.makedirs(NOTAS)
+    SETTINGS_PATH = os.path.join(LIB, "settings.json")
 
     save_settings({"keep_audio": True, "label_speakers": False, "theme": "light", "key": "gsk_x",
                    "ask_record": False})   # el widget del test no abre el micro real
@@ -4081,6 +4139,10 @@ if __name__ == "__main__":
         launch_window("settings")
     else:
         win = "--window" in sys.argv
+        try:
+            migrate_app_dir()       # antes del log: el log nuevo ya se abre en notas/.app
+        except Exception:
+            pass                    # sin log todavía; la próxima vez lo vuelve a intentar
         setup_log("window" if win else "widget")
         log.info("inicio")
         try:
