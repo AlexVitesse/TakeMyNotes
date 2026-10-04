@@ -1632,9 +1632,10 @@ def publish(sid):
                 _replace(cur, dst)
             if os.path.exists(dst):
                 e["file"] = os.path.relpath(dst, LIB).replace("\\", "/")
-        with open(os.path.join(media, "capturas.json"), "w", encoding="utf-8") if caps                 else open(os.devnull, "w") as f:
-            json.dump([{"file": os.path.basename(e["file"]), "session_id": code,
-                        "event_id": e["id"]} for e in caps], f, ensure_ascii=False, indent=1)
+        if caps:
+            with open(os.path.join(media, "capturas.json"), "w", encoding="utf-8") as f:
+                json.dump([{"file": os.path.basename(e["file"]), "session_id": code,
+                            "event_id": e["id"]} for e in caps], f, ensure_ascii=False, indent=1)
         if old.get("dir") and old["dir"] != rel:          # se movió de proyecto
             om = _source_paths(old["dir"], old["code"], "")[2]
             for p in (os.path.join(om, "capturas.json"), om):
