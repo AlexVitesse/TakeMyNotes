@@ -1583,8 +1583,10 @@ def slug(name):
 
 def clean_project(p):
     """'Empresa/Proyecto' sin lo que Windows no deja en un nombre de carpeta, sin espacios a los
-    lados ni puntos al final. Dos niveles como máximo. '' = la Bandeja."""
-    parts = [re.sub(r'[\\/:*?"<>|]', "", x).strip().rstrip(". ") for x in (p or "").split("/")]
+    lados ni puntos al final. Dos niveles de 40 caracteres como máximo: la ruta del .json.tmp de
+    una sesión no puede pasar de los 260 de Windows. '' = la Bandeja."""
+    parts = [re.sub(r'[\\/:*?"<>|]', "", x).strip()[:40].rstrip(". ")
+             for x in (p or "").split("/")]
     return "/".join([x for x in parts if x and x != INBOX][:2])
 
 
@@ -4097,6 +4099,7 @@ def selftest():
                    "status": "done", "transcript": "Yo: hola Melaza"})
     r = api.set_project("20261003_090000", " A/B:C. ", "scada, medidor virtual")
     assert r["project"] == "A/BC" and r["tags"] == ["scada", "medidor virtual"], r
+    assert clean_project("x" * 50 + "/y") == "x" * 40 + "/y"
     assert os.path.isdir(os.path.join(LIB, "A", "BC", "sesiones"))
     assert list_projects() == ["A/BC"] and api.get_session("20261003_090000")["projects"] == ["A/BC"]
     m = {x["id"]: x for x in api.list_sessions()}["20261003_090000"]
