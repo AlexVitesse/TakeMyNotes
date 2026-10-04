@@ -115,6 +115,9 @@ assert.strictEqual(api.md('1. uno\n2. dos'), '<ol><li value="1">uno</li><li valu
 // la numeración sobrevive a una línea suelta en el medio (la "Discusión:" de la minuta)
 assert.ok(api.md('1. a\n   Discusión: x\n2. b').includes('<ol><li value="2">b</li></ol>'));
 assert.ok(api.md('usa `x` acá').includes('<code>x</code>'));
+// la minuta en markdown (formato de Dani): títulos con # y pendientes como casillas
+assert.strictEqual(api.md('# Minuta · X\n## Acuerdos y pendientes\n- [ ] mandar — Responsable: Eric\n- [x] hecho'),
+  '<h4>Minuta · X</h4><h4>Acuerdos y pendientes</h4><ul><li>☐ mandar — Responsable: Eric</li><li>☑ hecho</li></ul>');
 assert.ok(api.md('<img src=x>').includes('&lt;img'), 'no puede inyectar html');
 // El acta: título de sección en mayúsculas, y los saltos sueltos se ven (white-space:normal)
 assert.strictEqual(api.md('ACCIONES\n**Eric**\n- x'),

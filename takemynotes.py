@@ -1136,6 +1136,11 @@ una restricción del cliente en tarea propia, ni un "podríamos" en un plan, ni 
 entregable. Lo que se está vendiendo no es lo que ya existe. No inventes responsables ni equipos.
 No expandas siglas. Si una frase quedó incomprensible en la transcripción, tirala en vez de
 adivinar qué quiso decir: una pregunta que no se entiende no es una pregunta pendiente.
+DESCARTADO: el motivo tiene que estar dicho en el texto. Si nadie dijo por qué, escribí "(sin
+motivo dicho)". Que alguien no conozca algo no lo descarta.
+ACCIONES: solo lo que alguien dijo que va a hacer ("voy a", "te hago", "me toca") o lo que le
+pidieron y aceptó. El responsable es quien lo dijo, no de quien se habla. Una opinión sobre cómo
+debería ser el producto no es una acción.
 Fechas: viene la FECHA de la reunión. Si alguien dice una fecha relativa ("el viernes", "en dos
 semanas") y se puede calcular desde ahí, escribí la fecha absoluta dd/mm/aaaa y entre paréntesis
 lo que se dijo. Si no se puede calcular, copiá lo que se dijo tal cual."""
@@ -1152,43 +1157,36 @@ aunque estén mal transcritos. Solo lo que está en el texto.
 Si arriba del tramo vienen NOTAS del usuario, buscá en el tramo lo que ellas mencionan; no las
 copies. Si viene HASTA AHORA, es quién es quién según los tramos anteriores: usalo para reconocer
 a la gente y no lo repitas, salvo lo que este tramo agregue."""
-MINUTA_SYS = """Redactá la MINUTA formal de una reunión, en español, para enviar a los asistentes.
-Material: el ACTA ya hecha, las NOTAS del usuario y los datos de la reunión. No inventes nada que
-no esté ahí. Texto plano: títulos en mayúsculas en una línea suelta, listas con "- " o "1. ",
-nada de tablas, ni encabezados de markdown, ni líneas de guiones.
+MINUTA_SYS = """Redactá la MINUTA de una reunión, en español, en markdown (va a Obsidian).
+Material: el ACTA ya hecha, las NOTAS del usuario, los EVENTOS (capturas de pantalla con su minuto
+y lo que se decía en ese momento) y los datos de la reunión. No inventes nada que no esté ahí.
 Fechas absolutas en dd/mm/aaaa calculadas desde la fecha de la reunión; lo que no se pueda
 calcular va como se dijo, entre comillas. Ningún nombre que no esté en el acta. Lo inferido lleva
 "(inferido)". Lo que no se sabe dice "No se definió" o "No se indica": nunca vacío ni inventado.
-Formato exacto:
-MINUTA DE REUNIÓN
+Sin tablas. Formato exacto (las secciones sin contenido dicen "Ninguno"):
+# Minuta · <título>
+Sesión: <código> · Fecha: <dd/mm/aaaa> · <hh:mm> a <hh:mm> (<n> min)
+Participantes: <nombres separados por coma, o No se indica>
 
-Reunión: <título>
-Fecha: <dd/mm/aaaa>
-Hora: <hh:mm> a <hh:mm> (Duración: <n> min)
-Modalidad: <Virtual / Presencial / No se indica>
-Convocó: <nombre o No se indica>
+## Objetivo
+<una o dos líneas>
 
-ASISTENTES
-- <Nombre> — <cargo o área> — <de quien convoca / del cliente / no se sabe>
+## Temas tratados
+- <tema, en el orden en que apareció, con lo que se concluyó>
 
-ORDEN DEL DÍA
-1. <Tema tratado, en el orden en que apareció>
+## Decisiones
+- <decisión>
 
-DESARROLLO
-1. <Tema>
-   Discusión: <dos o tres líneas con lo que se planteó y quién>
-   Conclusión: <a qué se llegó, o "Sin conclusión">
+## Acuerdos y pendientes
+- [ ] <qué> — Responsable: <nombre o SIN DUEÑO> — Fecha: <dd/mm/aaaa o No se definió>
 
-ACUERDOS Y COMPROMISOS
-1. <Acuerdo> — Responsable: <nombre o SIN DUEÑO> — Fecha: <dd/mm/aaaa o "No se definió">
+## Riesgos o bloqueos
+- <riesgo o bloqueo>
 
-TEMAS PENDIENTES
-- <Lo propuesto sin respuesta y las preguntas abiertas>
-
-PRÓXIMA REUNIÓN
-<Fecha, hora y tema si se mencionaron; si no, "No se definió">
-
-Elaboró: TakeMyNotes (borrador automático; revisar antes de enviar)"""
+## Referencias
+- <código>/<evento> · captura · min <mm:ss> — <de qué trataba ese momento>
+Solo cita en Referencias los eventos que vienen en EVENTOS, con su código tal cual
+(por ejemplo S001/E003), y solo los que aportan algo a la minuta."""
 DIAS = ("lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo")
 
 
@@ -1330,11 +1328,28 @@ def _minuta(client, s):
     Fecha, hora de fin y duración van calculadas: son cuentas, no algo para que adivine el modelo."""
     t0, dur = session_start(s.get("id")), int(s.get("dur") or 0)
     fin = t0 + datetime.timedelta(seconds=dur)
-    datos = (f"Reunión: {s.get('name') or 'Sin título'}\n"
+    code = (s.get("lib") or {}).get("code", "S000")
+    datos = (f"Reunión: {s.get('name') or 'Sin título'}\nSesión: {code}\n"
              f"Fecha: {t0:%d/%m/%Y} ({DIAS[t0.weekday()]})\n"
              f"Hora: {t0:%H:%M} a {fin:%H:%M} (Duración: {max(1, round(dur / 60))} min)")
     return chat(client, MINUTA_SYS, f"DATOS:\n{datos}\n\nNOTAS:\n{s.get('notes') or '(sin notas)'}"
+                                     f"\n\nEVENTOS:\n{eventos_txt(s, code)}"
                                      f"\n\nACTA:\n{s.get('summary', '')}")
+
+
+def eventos_txt(s, code):
+    """«S001/E003 captura min 09:10 · lo que se decía: …» por evento: con eso la minuta puede
+    citar el momento sin mandarle la imagen al modelo."""
+    segs = _segments_of(s)
+    out = []
+    for e in s.get("events") or []:
+        off = e.get("offset")
+        i = _seg_at(segs, off)
+        dicho = next((g["text"] for g in segs if g["id"] == i), "")[:200]
+        cuando_ = f"min {int(off) // 60:02d}:{int(off) % 60:02d}" if off is not None else "min ?"
+        out.append(f"{code}/{e['id']} {'captura' if e.get('type') == 'capture' else e.get('type')}"
+                   f" {cuando_} · lo que se decía: {dicho or '(nada)'}")
+    return "\n".join(out) or "(ninguno)"
 
 
 def clean_name(n, limit=80):
@@ -1686,8 +1701,16 @@ def republish(sid):
 
 
 def minuta_md(s, code):
-    """La minuta tal como va a minutas/ (Obsidian)."""
-    return s.get("minuta", "").rstrip() + "\n"
+    """La minuta tal como va a minutas/: debajo de cada referencia a una captura, la imagen, para
+    que Obsidian la muestre. La pone el código, no el modelo (que no sabe las rutas)."""
+    files = {e["id"]: os.path.basename(e["file"]) for e in s.get("events") or []
+             if e.get("type") == "capture" and e.get("file")}
+    out = []
+    for line in s.get("minuta", "").rstrip().splitlines():
+        out.append(line)
+        out += [f"![](../media/{code}/{files[x]})" for x in re.findall(rf"{code}/(E\d+)", line)
+                if x in files]
+    return "\n".join(out) + "\n"
 
 
 def unpublish(s):
@@ -3332,19 +3355,13 @@ class Api:
                     for i, who, text in acciones(s.get("summary")) if i not in done]
         return sorted(out, key=lambda x: x["sid"], reverse=True)
 
-    def export_md(self, sid):
-        """notas/<id>.md con todo lo que se pega en un mail o en Notion."""
-        s = load_session(sid)
-        out = [f"# {s.get('name') or 'Sesión'}",
-               f"{s.get('date', '')} · {s.get('time', '')} · {round((s.get('dur') or 0) / 60)} min"]
-        for title, k in (("Acta", "summary"), ("Minuta", "minuta"), ("Notas", "notes"),
-                         ("Transcripción", "transcript")):
-            if (s.get(k) or "").strip():
-                out += [f"## {title}", s[k].strip()]
-        p = os.path.join(NOTAS, f"{sid}.md")
-        with open(p, "w", encoding="utf-8") as f:
-            f.write("\n\n".join(out) + "\n")
-        return {"ok": True, "path": p}
+    def open_folder(self, sid):
+        """La carpeta del proyecto en el Explorador, con la fuente de la sesión seleccionada."""
+        s = republish(sid) or load_session(sid)
+        lib = s.get("lib") or {}
+        if not lib.get("base"):
+            return {"ok": False, "msg": "Todavía no está publicada (falta la transcripción)."}
+        return self.open_path(_source_paths(lib["dir"], lib["code"], lib["base"])[0], True)
 
     def test_audio(self, secs=5):
         """¿Entra audio por los dos canales? Unos segundos de cada uno, sin guardar nada: el
@@ -3457,6 +3474,7 @@ class Api:
             if not r["ok"]:
                 return r
             s = load_session(sid)
+        s = republish(sid) or s           # la minuta cita el S### de la sesión publicada
         _patch(sid, pid=os.getpid(), stage="Redactando minuta…")
         try:
             text = minuta_text(self._chat(), s)
@@ -4127,25 +4145,31 @@ def selftest():
     assert s9["transcript"] == "Acme SA: hola\n\nYo: Los demás: no", s9["transcript"]
     assert not api.rename_speaker("s9", "Yo", "  ")["ok"]
 
-    # 7.3: la minuta sale del acta en un request y se guarda aparte
-    _patch("s9", summary="DECIDIDO\n- x", name="Junta", dur=1800)
+    # 7.3: la minuta sale del acta en un request y se guarda aparte; 6a: va a minutas/ con las
+    # capturas que cita
+    grab_png(os.path.join(NOTAS, "s9_shot01.png"))
+    _patch("s9", summary="DECIDIDO\n- x", name="Junta", dur=1800, status="done",
+           date="2026-10-02", segments=[{"id": 0, "start": 0, "end": 9, "speaker": "Yo",
+                                         "text": "miren el buscador por SKU"}],
+           events=[{"id": "E001", "type": "capture", "offset": 4.0, "file": ".app/s9_shot01.png"}])
     calls = []
-    api._chat = lambda: fake_chat("MINUTA DE REUNIÓN\n\nASISTENTES\n- Eric", calls)
+    api._chat = lambda: fake_chat("# Minuta · Junta\n## Referencias\n- S001/E001 · captura · "
+                                  "min 00:04 — el buscador", calls)
     r = api.minuta("s9")
     s9 = load_session("s9")
-    assert r["ok"] and s9["minuta"].startswith("MINUTA DE REUNIÓN") and "stage" not in s9
-    assert "ACTA:\nDECIDIDO" in calls[0]["messages"][1]["content"] and len(calls) == 1
-    assert "(Duración: 30 min)" in calls[0]["messages"][1]["content"]
+    assert r["ok"] and s9["minuta"].startswith("# Minuta") and "stage" not in s9
+    pedido = calls[0]["messages"][1]["content"]
+    assert "ACTA:\nDECIDIDO" in pedido and len(calls) == 1 and "(Duración: 30 min)" in pedido
+    assert "S001/E001 captura min 00:04 · lo que se decía: miren el buscador por SKU" in pedido
+    mdp = os.path.join(LIB, INBOX, "minutas", "S001_2026-10-02_junta.md")
+    img = open(mdp, encoding="utf-8").read().splitlines()[3]
+    assert img == "![](../media/S001/captura-001.png)", img
+    assert os.path.exists(os.path.join(LIB, INBOX, "minutas", img[4:-1]))
     api._chat = lambda: fake_chat(None)                  # falla: se reporta, no se traga
     assert not api.minuta("s9")["ok"] and load_session("s9")["min_error"]
     del api._chat
-    # 4.2: el acta sale de la app
-    md_path = api.export_md("s9")["path"]
-    assert md_path == os.path.join(NOTAS, "s9.md")
-    txt = open(md_path, encoding="utf-8").read()
-    assert txt.startswith("# Junta") and "## Minuta" in txt and "## Transcripción" in txt
     api.delete_session("s9")
-    assert not os.path.exists(md_path), "borrar la sesión se lleva el .md"
+    assert not os.path.exists(mdp), "borrar la sesión se lleva la minuta publicada"
 
     # 6.5: la lista cachea por archivo y relee solo el que cambió
     api2 = Api()

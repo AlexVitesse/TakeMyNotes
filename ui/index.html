@@ -282,6 +282,8 @@ function md(t,done){
     .replace(/`([^`\n]+)`/g,'<code>$1</code>')
     // numeradas aparte y con su número (value): en la minuta, "acuerdo 3" tiene que seguir
     // siendo el 3 aunque una línea de "Discusión:" parta la lista en dos
+    // la minuta trae sus pendientes como casillas de Obsidian: - [ ] / - [x]
+    .replace(/^(\s*[-*•]\s+)\[([ xX])\]\s*/gm,(m,p,x)=>p+(x===' '?'☐ ':'☑ '))
     .replace(/^\s*(\d+)\.\s+(.*)$/gm,'<li value="$1">$2</li>')
     .replace(/^\s*[-*•]\s+(.*)$/gm,'<li>$1</li>')
     .replace(/(?:<li>.*<\/li>\n?)+/g,m=>'<ul>'+m.replace(/\n/g,'')+'</ul>')
@@ -548,7 +550,7 @@ function renderPane(){
       <div class="path" title="Mostrar en el Explorador" onclick='reveal(${jsarg(P.json)})'
         >${esc(P.json)}</div>
       <div class="hint">Ahí vive todo lo de esta sesión: el texto, el resumen, las notas y el chat.</div>
-      <div class="actions"><button class="pill ghost sm" onclick="exportMd()">⤓ Exportar .md</button></div>
+      <div class="actions"><button class="pill ghost sm" onclick="openFolder()">📂 Abrir carpeta</button></div>
       <h4>Audio de auditoría</h4>
       ${P.audio?`<div class="path" title="Mostrar en el Explorador" onclick='reveal(${jsarg(P.audio)})'
           >${esc(P.audio)}</div>
@@ -590,9 +592,9 @@ async function copyText(txt,ok){
 }
 const copyTranscript=()=>copyText(turnsOf(cur).map(x=>(x.who?x.who+': ':'')+x.text).join('\n\n'),
                                   'Transcripción copiada ✓');
-async function exportMd(){
-  const r=await pywebview.api.export_md(cur.id);
-  if(r.ok){reveal(r.path);toast('Exportado ✓');}else toast('⚠ No se pudo exportar');
+async function openFolder(){             // la carpeta del proyecto, con la sesión seleccionada
+  const r=await pywebview.api.open_folder(cur.id);
+  if(!r.ok)toast('⚠ '+(r.msg||'No se pudo abrir la carpeta'));
 }
 // Lo que genera la IA tarda: stage optimista para que el poll traiga el progreso real, y al
 // terminar se relee la sesión entera (el acta trae además el título y borra los tildes viejos).
