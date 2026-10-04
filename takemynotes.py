@@ -1622,8 +1622,9 @@ def publish(sid):
                     _replace(a, b)
         # capturas: de donde estén (.app/ o la carpeta vieja) a media/S###/captura-NNN.png
         segs = _segments_of(s)
-        os.makedirs(media, exist_ok=True)
         caps = [e for e in s.get("events") or [] if e.get("type") == "capture" and e.get("file")]
+        if caps:                              # sin capturas no hay carpeta media/S###
+            os.makedirs(media, exist_ok=True)
         for n, e in enumerate(caps, 1):
             dst = os.path.join(media, f"captura-{n:03d}.png")
             cur = lib_path(e["file"])
@@ -1631,7 +1632,7 @@ def publish(sid):
                 _replace(cur, dst)
             if os.path.exists(dst):
                 e["file"] = os.path.relpath(dst, LIB).replace("\\", "/")
-        with open(os.path.join(media, "capturas.json"), "w", encoding="utf-8") as f:
+        with open(os.path.join(media, "capturas.json"), "w", encoding="utf-8") if caps                 else open(os.devnull, "w") as f:
             json.dump([{"file": os.path.basename(e["file"]), "session_id": code,
                         "event_id": e["id"]} for e in caps], f, ensure_ascii=False, indent=1)
         if old.get("dir") and old["dir"] != rel:          # se movió de proyecto
