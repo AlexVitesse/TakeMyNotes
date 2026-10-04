@@ -1708,6 +1708,10 @@ def publish(sid):
                 except OSError:
                     pass
             _prune(os.path.join(LIB, old["dir"]))
+        # Los archivos ya se movieron: el estado interno lo sabe YA. Si escribir la fuente falla,
+        # la próxima publicación sigue desde acá en vez de sacar otro código y dejar huérfanos.
+        s["lib"] = {"dir": rel, "code": code, "base": base}
+        store_session(s)
         # la fuente: inmutable en lo que transcribió Whisper
         pub = {"id": code, "app_id": sid, "date": s.get("date"),
                "start_time": session_start(sid).astimezone().isoformat(timespec="seconds"),
@@ -1736,8 +1740,6 @@ def publish(sid):
         if s.get("minuta"):
             with open(md, "w", encoding="utf-8") as f:
                 f.write(minuta_md(s, code))
-        s["lib"] = {"dir": rel, "code": code, "base": base}
-        store_session(s)
         return s
 
 
