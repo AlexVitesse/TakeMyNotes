@@ -197,6 +197,7 @@ mark.me{background:var(--star);color:#1d1d1f;font-weight:600}   /* te mencionaro
   font-size:14px}
 .menu button:hover{background:var(--hover)}
 .menu button.danger{color:var(--warnfg)}
+.snip .at{font-weight:600;color:var(--muted-48)}
 .grp{margin:16px 12px 2px;font-size:13px;font-weight:700;color:var(--ink,inherit);user-select:none}
 .grp.co{cursor:pointer}
 .grp .n{font-weight:500;font-size:11px;color:var(--muted-48);margin-left:4px}

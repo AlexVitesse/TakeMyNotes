@@ -382,14 +382,15 @@ async function pollOnce(){
 // vistazo, desde la lista, que esa está en proceso y no es que salió vacía.
 const itemHtml=s=>`
     <div class="sitem ${cur&&cur.id===s.id?'sel':''} ${s.status==='pending'||s.stage?'busy':''}"
-         onclick="select('${s.id}')">
+         onclick="select('${s.id}'${s.at!=null?','+s.at:''})">
       <button class="kebab" title="Opciones" aria-label="Opciones" onclick="menu(event,'${s.id}')">⋯</button>
       <div class="nm">${s.fav?'<span class="star">★</span> ':''}${esc(s.name||'Sesión')}</div>
       <div class="meta ${s.status==='pending'?'pend':''}">${s.nosum&&!s.stage
         ?'<span class="nosum" title="Sin acta: falló el resumen"></span>':''}${metaText(s)}${
         query&&s.project?' · '+esc(s.project):''}</div>
       ${s.status==='pending'||s.stage?skel
-        :s.snip?`<div class="snip">${highlight(s.snip)}</div>`:''}
+        :s.snip?`<div class="snip">${s.at!=null?`<span class="at">min ${mmss(s.at)}</span> `:''}${
+          highlight(s.snip)}</div>`:''}
     </div>`;
 const visible=()=>sessions.filter(s=>!favOnly||s.fav);
 const findMeta=id=>sessions.find(s=>s.id===id)||(related&&related.hits.find(s=>s.id===id));
@@ -463,14 +464,18 @@ function renderEmpty(){
     <div class="actions"><button class="pill" onclick="showWidget()">🎙 Mostrar el widget</button></div>
     </div>`;
 }
-async function select(id){
+async function select(id,at){
   pendView=false;
   $('#detail').innerHTML=skeleton;              // no congelar la vista mientras carga
   cur=await pywebview.api.get_session(id);
   if(query&&cur.transcript)tab='transcript';    // desde el buscador: al fragmento, no al resumen
   renderList();renderDetail();
   document.querySelector('.sitem.sel')?.scrollIntoView?.({block:'nearest'});
-  if(query)document.querySelector('#pane mark')?.scrollIntoView({block:'center'});}
+  if(at!=null&&tab==='transcript'){             // al minuto donde aparece, con la aguja ahí
+    activeTurn([...document.querySelectorAll('#pane .turn[data-t]')],at)
+      ?.scrollIntoView({block:'center'});
+    const a=$('#pl');if(a)a.currentTime=at;}
+  else if(query)document.querySelector('#pane mark')?.scrollIntoView({block:'center'});}
 
 function renderDetail(){
   const s=cur,dot=k=>({media:((s.paths||{}).shots||[]).length,notes:s.notes,minuta:s.minuta,

@@ -774,6 +774,25 @@ def related_index(terms, exclude=()):
     return [r for r in _match(fq) if r[0] not in exclude]
 
 
+def _fold(t):
+    import unicodedata
+    return unicodedata.normalize("NFKD", t or "").encode("ascii", "ignore").decode().lower()
+
+
+def hit_at(s, q):
+    """Segundo del primer segmento (o turno, en las sesiones viejas) que tiene TODAS las palabras
+    de la consulta; si ninguno, el primero con la primera. Sin acentos ni mayúsculas, como FTS5.
+    Solo se recorren las sesiones que ya devolvió el índice. -> segundos, o None."""
+    words = re.findall(r"\w+", _fold(q))
+    rows = [(g["start"], _fold(g["text"])) for g in s.get("segments") or []] or \
+           [(x.get("t"), _fold(x.get("text"))) for x in s.get("turns") or [] if x.get("t") is not None]
+    for need in (words, words[:1]):
+        for t, txt in rows:
+            if need and all(w in txt for w in need):
+                return t
+    return None
+
+
 def search_index(q):
     """Busca en título, transcripción, notas y resumen."""
     return _match(fts_query(q))
@@ -3224,22 +3243,26 @@ class Api:
             del self._cache[f]
         return sorted(out, key=lambda x: x["id"], reverse=True)
 
-    def _hits(self, rows):
-        """[(sid, fragmento)] -> metadatos para la lista. Ya vienen por relevancia (rank)."""
+    def _hits(self, rows, q=""):
+        """[(sid, fragmento)] -> metadatos para la lista. Ya vienen por relevancia (rank). Con
+        la consulta literal, `at` es el segundo donde aparece (ver hit_at)."""
         out = []
         for sid, snip in rows:
             try:
-                m = self._meta(load_session(sid))
+                s = load_session(sid)
+                m = self._meta(s)
             except Exception:
                 continue
             m["snip"] = snip
+            if q:
+                m["at"] = hit_at(s, q)
             out.append(m)
         return out
 
     def search(self, q):
         if not (q or "").strip():
             return self.list_sessions()
-        return self._hits(search_index(q))
+        return self._hits(search_index(q), q)
 
     def search_related(self, q, seen=()):
         """Sugerencias para cuando uno recuerda la idea pero no la palabra ("engaño" cuando
@@ -4079,6 +4102,14 @@ def selftest():
     m = {x["id"]: x for x in api.list_sessions()}["20261003_090000"]
     assert m["project"] == "A/BC" and m["tags"] == ["scada", "medidor virtual"], m
     assert search_index("BC")[0][0] == "20261003_090000", "el proyecto se busca"
+    # 8: la búsqueda dice en qué minuto
+    _patch("20261003_090000", segments=[{"id": 0, "start": 0, "end": 5, "speaker": "Yo", "text": "hola"},
+                                        {"id": 1, "start": 90, "end": 99, "speaker": "Yo",
+                                         "text": "el Presupuesto de zanahorias"}],
+           transcript="Yo: hola\n\nYo: el Presupuesto de zanahorias")
+    assert api.search("zanahorias")[0]["at"] == 90
+    assert hit_at(load_session("20261003_090000"), "zanahorias ventas") == 90, "cae a la primera"
+    assert hit_at({"turns": [{"t": 12.0, "who": "Yo", "text": "Reunión"}]}, "reunion") == 12.0
     api.delete_session("20261003_090000")
 
     api.delete_session("s1")                                       # borra JSON + fila del índice

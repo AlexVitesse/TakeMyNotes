@@ -61,6 +61,9 @@ api.fold('ADM');
 api.setQuery('melaza'); api.renderList();
 L = els['#list'].innerHTML;
 assert.ok(!L.includes('class="grp') && L.includes('· ADM/Melaza-1'), 'buscando: plana y con el proyecto');
+// 8: el hit dice en qué minuto, y el clic lleva ahí
+assert.ok(api.itemHtml({ id: 'x', snip: 'el presupuesto', at: 910 }).includes('min 15:10'));
+assert.ok(api.itemHtml({ id: 'x', snip: 'el presupuesto', at: 910 }).includes("select('x',910)"));
 api.setQuery('');
 
 // El token del buscador entra en un RegExp: no puede romperlo ni inyectar HTML
