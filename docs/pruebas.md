@@ -31,7 +31,7 @@ Qué cubre, por área:
 | Concurrencia | ver [concurrencia.md](concurrencia.md#cómo-se-prueba) |
 | Persistencia | DPAPI ida y vuelta; key nunca en claro; `_plain` sin bucle de escritura |
 | Índice | FTS5: AND, prefijo, título, notas, borrado |
-| API de la ventana | lista (con caché y `nosum`), búsqueda, notas, renombrar sesión y hablante, favoritos, reintentos, exportar `.md`, rutas, servidor de medios con Range y sus rechazos (token, `..`, subcarpetas) |
+| API de la ventana | lista (con caché y `nosum`), búsqueda, notas, renombrar sesión y hablante, favoritos, reintentos, rutas, servidor de medios con Range y sus rechazos (token, `..`, extensiones) |
 | Widget | geometría del notch; clics; arrastre; mute y pausa; niveles en vivo; aviso de canal mudo; tooltips; atajo global (con `toggle` falso); protocolo de cierre; plegado, _peek_, ocupado y fijado; los cuatro bordes; `edge` en `save_settings` |
 
 ## `node check_ui.js`

@@ -5,6 +5,40 @@ El detalle y el *por qué* de cada decisión están en los mensajes de commit (`
 
 ## [Unreleased]
 
+## [1.0003] — 2026-10-04
+
+Fase 2 del plan del 02/10: la estructura de carpetas de Dani. **Mueve archivos de `notas/`:
+respaldar la carpeta antes de actualizar.**
+
+### Agregado
+
+- `notas/` es una bóveda que se abre en Obsidian: cada sesión se publica en
+  `notas/<Empresa>/<Proyecto>/` (o `_Bandeja/`) con la fuente original
+  (`sesiones/S###_….json`: transcripción con segmentos, notas y eventos), sus capturas
+  (`media/S###/`) y su minuta (`minutas/`). `resumen/` y `bugs/` quedan listas para la fase 3.
+- Proyecto activo en la bandeja de Windows (se elige antes de grabar), y Empresa / Proyecto /
+  tags en la pestaña Info. Cambiarlo mueve los archivos.
+- La lista de sesiones se agrupa por Bandeja › Empresa › Proyecto; las empresas se pliegan.
+- Importación: copiar `notas/` (o un proyecto) a otra instalación y las sesiones aparecen al
+  abrir la ventana.
+- Las capturas son eventos con su minuto exacto, y la minuta las cita (`S001/E003`) con la
+  imagen debajo.
+- La búsqueda dice en qué minuto aparece lo buscado y el clic lleva ahí.
+- Configuración → «Publicar todas las sesiones», para las de antes.
+
+### Cambiado
+
+- El estado interno de la app (JSON de trabajo, audio, índice, logs) se mudó a `notas/.app/`.
+  La migración es automática al abrir.
+- La minuta sale en markdown con el formato de Dani: objetivo, temas, decisiones, acuerdos
+  como casillas, riesgos y referencias.
+- El acta: un DESCARTADO sin motivo dicho lo dice, y una ACCIÓN es solo lo que alguien dijo que
+  va a hacer.
+
+### Quitado
+
+- «Exportar .md» de la pestaña Info: la minuta se publica sola. En su lugar, «Abrir carpeta».
+
 ## [1.0002] — 2026-10-02
 
 Fase 1 del plan del 02/10 (`docs/plan-2026-10-02.md`): grabación y widget.

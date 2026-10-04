@@ -70,7 +70,7 @@ moría al cerrar.
 | 4 | Media | Capturas de pantalla |
 | 5 | Notas | «+ Nueva nota» agrega `— hh:mm —`; se guarda sola |
 | 6 | Chat | Preguntas; el input se apaga mientras responde |
-| 7 | Info | Rutas en disco, ⤓ Exportar .md, escuchar o borrar el audio |
+| 7 | Info | Empresa / Proyecto y tags, rutas en disco, 📂 Abrir carpeta, escuchar o borrar el audio |
 
 ### Teclado
 

@@ -76,7 +76,7 @@ estorba y abre la ventana grande solo cuando la necesitas. Todo queda en tu disc
   preguntas abiertas y hasta 10 acciones **con dueño** (o `sin dueño`, nunca inventado).
 - **Acciones tildables** y vista **Pendientes** con las abiertas de todas las reuniones.
 - **Minuta** formal para enviar a los asistentes, a pedido.
-- **Copiar** acta o minuta, o **exportar** la sesión a `.md`.
+- **Copiar** acta o minuta; la minuta se guarda sola en `notas/<proyecto>/minutas/`.
 - **Groq** (`openai/gpt-oss-120b`) o **Gemini** (`gemini-3.7-flash`), uno de respaldo del otro.
 - **Chat** por sesión: "¿qué acordamos sobre X?".
 
@@ -208,7 +208,7 @@ se puede leer en cuanto está, sin esperar el resumen. Pestañas:
 | `Media` | Capturas de pantalla de la reunión |
 | `Notas` | **+ Nueva nota** con la hora; se guarda sola |
 | `Chat` | Preguntas sobre la sesión |
-| `Info` | Rutas en disco del JSON y del `.wav`, **⤓ Exportar .md**, **▶ Escuchar**, **Borrar audio** |
+| `Info` | **Empresa / Proyecto** y tags (mueve los archivos), rutas en disco, **📂 Abrir carpeta**, **▶ Escuchar**, **Borrar audio** |
 
 Barra superior de la ventana: **⚙** Configuración, **🎙**, que vuelve a mostrar el widget si lo
 cerraste (es el único sitio desde donde se graba; nunca hay dos widgets a la vez), y **☑
@@ -298,19 +298,34 @@ TakeMyNotes/
 ├── .env.example        # respaldo de API keys (opcional)
 ├── CHANGELOG.md        # qué cambió y por qué
 ├── settings.json       # (generado, ignorado por git) configuración y keys cifradas
-└── notas/              # (generado, ignorado por git) una sesión por archivo
-    ├── <id>.json       # nombre, fecha, transcript, turns, notes, summary, minuta, done, chat…
-    ├── <id>.wav        # audio mezclado (si keep_audio)
-    ├── <id>.md         # exportación (⤓ Exportar .md en Info)
-    ├── <id>_shotNN.png # capturas de pantalla
-    ├── _<id>_mic.wav   # canales crudos: viven mientras la sesión está pendiente o en
-    ├── _<id>_loop.wav  #   error, para poder reintentar; se borran al transcribir bien
-    ├── .search.db      # índice FTS5; se puede borrar, se reconstruye solo
-    └── *.log           # log rotativo por proceso, 1 MB × 3
+└── notas/              # (generado, ignorado por git) la bóveda: ábrela en Obsidian
+    ├── _Bandeja/       # sesiones sin proyecto (mismo árbol que un proyecto)
+    ├── <Empresa>/<Proyecto>/
+    │   ├── sesiones/S001_<fecha>_<slug>.json   # fuente original: transcripción con segmentos,
+    │   │                                       #   notas y eventos. Nada generado por IA
+    │   ├── media/S001/captura-001.png          # capturas, y capturas.json
+    │   ├── minutas/S001_<fecha>_<slug>.md      # minuta, con las capturas que cita
+    │   ├── resumen/    # (vacía por ahora)
+    │   └── bugs/       # (vacía por ahora)
+    └── .app/           # estado interno de la app (Obsidian no lo muestra)
+        ├── <id>.json   # sesión de trabajo: transcript, turns, segments, events, summary, chat…
+        ├── <id>.wav    # audio mezclado (si keep_audio)
+        ├── <id>_shotNN.png # capturas antes de publicarse
+        ├── _<id>_mic.wav   # canales crudos: viven mientras la sesión está pendiente o en
+        ├── _<id>_loop.wav  #   error, para poder reintentar; se borran al transcribir bien
+        ├── .search.db  # índice FTS5; se puede borrar, se reconstruye solo
+        └── *.log       # log rotativo por proceso, 1 MB × 3
 ```
 
-`notas/` es **plana a propósito**: el id de la sesión (`AAAAMMDD_HHMMSS`) es la única clave y el
-nombre del archivo *es* la relación, así que no hay nada que sincronizar entre procesos.
+**`notas/` es la bóveda.** Cada sesión transcrita se **publica** a `notas/<Empresa>/<Proyecto>/`
+(o a `_Bandeja/`): el proyecto se elige en la bandeja de Windows antes de grabar («Proyecto
+activo») o después, en la pestaña Info. Renombrar o mover una sesión mueve sus archivos. Abre
+`notas/` como bóveda en Obsidian: `.app/` no aparece.
+
+**Pasar notas a otra máquina:** copia `notas/` entera (o la carpeta de un proyecto) a la
+`notas/` de la otra instalación. Al abrir la ventana, las sesiones aparecen solas, con su
+transcripción, capturas y minuta; el acta se vuelve a pedir con el botón. Las sesiones de antes
+de la 1.0003 se publican con Configuración → «Publicar todas las sesiones».
 
 ## 🧪 Checks
 

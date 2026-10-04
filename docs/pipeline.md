@@ -5,7 +5,9 @@ grabar ──► _mic.wav / _loop.wav ──► wav_chunks (10 min) ──► Wh
   (Recorder, en vivo a disco)        tramo_mudo? no se sube      (2 en paralelo)       │
                                                                                        ▼
  Minuta ◄── Api.minuta ◄── acta (summary) ◄── _summarize ◄── transcript + turns ◄── dialog_turns
- (a pedido)                  TÍTULO → name     (tramos si no cabe)
+ (a pedido)                  TÍTULO → name     (tramos si no cabe)    + segments, events
+     │                            │
+     └──────────► publish ◄───────┘   notas/<Empresa>/<Proyecto>/{sesiones,media,minutas}
 ```
 
 ## 1. Grabación — `Recorder`
@@ -102,6 +104,24 @@ en **un solo request** que entra en Groq sin trocear y gasta una sola llamada di
 - Se guarda en `s["minuta"]` (errores en `s["min_error"]`) y se indexa en la búsqueda.
 - El prompt exige «No se definió» en vez de inventar, y «(inferido)» en lo deducido.
 
+## 5b. Publicar — `publish`, `import_library`
+
+Al terminar el acta (haya salido o no) la sesión se publica en `notas/<proyecto o _Bandeja>/`:
+
+- `sesiones/S###_<fecha>_<slug>.json`: la **fuente original**. Transcripción con sus segmentos
+  (`start`, `end`, `speaker`, `text`), notas y eventos, cada uno con el `segment_id` donde cayó.
+  Nada de lo que genera la IA. Lo que transcribió Whisper se escribe **una sola vez**; después
+  solo cambian la descripción, los tags, las notas, los eventos y el hablante de cada segmento.
+- `media/S###/captura-NNN.png` + `capturas.json`.
+- `minutas/S###_<fecha>_<slug>.md`, con la imagen debajo de cada captura citada.
+
+Se vuelve a publicar al renombrar, mover de proyecto, cambiar notas, hablantes o minuta. El
+código `S###` es el máximo de la carpeta más uno, calculado bajo el mutex de `_patch`. Mover de
+proyecto cambia el código; un proyecto que se queda sin archivos se borra.
+
+`import_library` corre al abrir la ventana. Cada fuente publicada cuyo `app_id` no tiene estado
+en `.app/` se recrea desde la fuente. Así funciona copiar `notas/` a otra máquina.
+
 ## 6. Chat — `ask_text`, `_ask`
 
 Si la transcripción cabe, una llamada. Si no, se pregunta tramo por tramo, se descartan los que
@@ -113,7 +133,7 @@ SQLite FTS5 en `notas/.search.db`, reindexado solo para los JSON cuyo `mtime` ca
 nombre, transcripción, notas, acta y minuta. Las sugerencias «por significado» piden sinónimos al
 modelo y buscan con OR.
 
-## Campos de la sesión (`notas/<id>.json`)
+## Campos de la sesión (`notas/.app/<id>.json`)
 
 | Campo | Qué es |
 |-------|--------|
@@ -123,6 +143,9 @@ modelo y buscan con OR.
 | `stage` | Progreso visible («Transcribiendo… 3/12»); vacío si no hay trabajo en curso |
 | `pid` | Proceso dueño del trabajo en curso (ver [concurrencia.md](concurrencia.md)) |
 | `transcript`, `turns` | Transcripción en texto plano y por turnos con tiempo |
+| `segments`, `asr` | Segmentos de Whisper (`id`, `start`, `end`, `speaker`, `text`) y con qué se transcribió |
+| `events` | Capturas: `id` (E001), `offset` (s grabados, sin pausas), `captured_at`, `file` (relativo a `notas/`) |
+| `project`, `tags`, `lib` | `Empresa/Proyecto` ('' = Bandeja), etiquetas, y dónde está publicada (`dir`, `code`, `base`) |
 | `notes` | Notas del usuario |
 | `summary`, `sum_error` | Acta y último error al resumir |
 | `done` | Índices de las acciones tildadas |
