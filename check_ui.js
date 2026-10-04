@@ -31,16 +31,37 @@ global.pywebview = { api: {
   get_session: async id => ({ id, name: 'Vieja', turns: [], transcript: 'x', paths: {} }),
   is_dark: async () => true, notas_stamp: async () => 0, take_action: async () => '',
   search: async () => [], open_widget: async () => ({ ok: true, msg: 'Widget abierto ✓' }),
+  set_project: async (id, p, t) => { projArgs = [id, p, t]; return { ok: true, project: p, tags: [] }; },
   ask: () => new Promise(r => { answer = r; }),
 } };
-let answer, savedArgs;                            // resuelve la pregunta en vuelo del chat
+let answer, savedArgs, projArgs;                            // resuelve la pregunta en vuelo del chat
 global.setInterval = () => {};
 
 const api = new Function('return (function(){' + js + `
   return {highlight, turnRows, turnsOf, activeTurn, mmss, rename, md, newNote, del,
           confirmYes, closeConfirm, openSettings, setEdge, saveSettings, cancelSettings, getEdge:()=>edge, jsarg, delAudio, itemHtml, poll, showWidget,
           resync, setQuery:q=>query=q, setCur:c=>cur=c, sess:s=>sessions=s, setMe:n=>myName=n,
-          setTab:t=>tab=t, getCur:()=>cur, noteMarks, groupOf, ask, renderPane};})()`)();
+          setTab:t=>tab=t, getCur:()=>cur, noteMarks, groupOf, ask, renderPane, renderList, fold,
+          saveProject};})()`)();
+
+// 7: la lista agrupa Bandeja › Empresa › Proyecto; plegar oculta; buscando es plana
+api.sess([{ id: 'a', name: 'Suelta', date: '2026-10-01' },
+          { id: 'b', name: 'Melaza uno', project: 'ADM/Melaza-1' },
+          { id: 'c', name: 'Melaza dos', project: 'ADM/Melaza-1' },
+          { id: 'd', name: 'Interna', project: 'Interno/TakeMyNotes' }]);
+api.renderList();
+let L = els['#list'].innerHTML;
+assert.ok(/Bandeja <span class="n">1<\/span>/.test(L), 'Bandeja arriba con contador');
+assert.ok(L.indexOf('Bandeja') < L.indexOf('ADM') && L.indexOf('ADM') < L.indexOf('Interno'));
+assert.ok(L.includes('Melaza-1') && L.includes('Melaza dos') && L.includes('>2</span>'));
+api.fold('ADM');
+L = els['#list'].innerHTML;
+assert.ok(L.includes('▸ ADM') && !L.includes('Melaza dos') && L.includes('Interna'), 'plegada');
+api.fold('ADM');
+api.setQuery('melaza'); api.renderList();
+L = els['#list'].innerHTML;
+assert.ok(!L.includes('class="grp') && L.includes('· ADM/Melaza-1'), 'buscando: plana y con el proyecto');
+api.setQuery('');
 
 // El token del buscador entra en un RegExp: no puede romperlo ni inyectar HTML
 api.setQuery('a+b');
@@ -302,5 +323,10 @@ assert.strictEqual(els['#ta'].value.match(/— \d\d:\d\d —/g).length, 2);
   els['#sw4'].onclick(); els['#sw3'].onclick(); await api.saveSettings();
   assert.deepStrictEqual(savedArgs.slice(8), [true, false], 'startup y ask_record');
   assert.ok(els['#sw3'].className.includes('on') && !els['#sw4'].className.includes('on'));
+  // el selector de la pestaña Info manda Empresa/Proyecto y los tags
+  api.setCur({ id: 'b', project: '' });
+  el('#pco').value = ' ADM '; el('#ppr').value = 'Melaza-1'; el('#ptags').value = 'scada';
+  await api.saveProject();
+  assert.deepStrictEqual(projArgs, ['b', 'ADM/Melaza-1', 'scada']);
   console.log('check ui ok');
 })();

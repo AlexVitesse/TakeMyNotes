@@ -302,12 +302,18 @@ function md(t,done){
   return h;
 }
 
+async function doAction(a){
+  if(a==='settings')return openSettings();
+  if(!a.startsWith('classify:'))return;
+  await select(a.slice(9));tab='info';renderDetail();$('#pco').focus();
+}
 async function boot(){
   const st=await pywebview.api.get_settings();
   keepAudio=st.keep_audio;labelSp=st.label_speakers;theme=st.theme||'auto';myName=st.name||'';
   setDark(st.dark);                     // ya resuelto por Python: sin viaje extra ni parpadeo
   await loadList();
-  if(!st.key_set||await pywebview.api.take_action()==='settings')openSettings();
+  const a=await pywebview.api.take_action();
+  if(!st.key_set)openSettings();else doAction(a);
   setInterval(poll,2500);
 }
 async function loadList(sel){
@@ -334,7 +340,8 @@ async function refreshList(){
 // ¿Estás escribiendo en el detalle? Entonces el poll no lo repinta: renderDetail() reemplaza el
 // DOM, y con él se iban el foco y el cursor de las notas, del chat o del título.
 function typing(){const a=document.activeElement;
-  return !!a&&(a.id==='ta'||a.id==='cq'||!!(a.classList&&a.classList.contains('nm')));}
+  return !!a&&(['ta','cq','pco','ppr','ptags'].includes(a.id)
+               ||!!(a.classList&&a.classList.contains('nm')));}
 function freshCur(s){                   // datos nuevos del disco para el detalle abierto
   if(typing()){if(document.activeElement.id==='ta')s.notes=cur.notes;cur=s;return;}
   cur=s;renderDetail();}
@@ -348,7 +355,7 @@ async function poll(){
 }
 async function pollOnce(){
   // el ⚙ del widget cada 10 s y no cada 2,5: sin nada pendiente el poll no cruza el puente
-  if(tick++%4===0&&await pywebview.api.take_action()==='settings')openSettings();
+  if(tick++%4===0)doAction(await pywebview.api.take_action());
   // ¿cambió el contenido de notas/? Un stat contra el mtime de la carpeta. Sin esto, la sesión
   // que el widget acababa de grabar NO aparecía en la lista hasta reabrir la ventana o buscar:
   // el poll solo refrescaba las que ya estaban en pantalla.
@@ -379,19 +386,40 @@ const itemHtml=s=>`
       <button class="kebab" title="Opciones" aria-label="Opciones" onclick="menu(event,'${s.id}')">⋯</button>
       <div class="nm">${s.fav?'<span class="star">★</span> ':''}${esc(s.name||'Sesión')}</div>
       <div class="meta ${s.status==='pending'?'pend':''}">${s.nosum&&!s.stage
-        ?'<span class="nosum" title="Sin acta: falló el resumen"></span>':''}${metaText(s)}</div>
+        ?'<span class="nosum" title="Sin acta: falló el resumen"></span>':''}${metaText(s)}${
+        query&&s.project?' · '+esc(s.project):''}</div>
       ${s.status==='pending'||s.stage?skel
         :s.snip?`<div class="snip">${highlight(s.snip)}</div>`:''}
     </div>`;
 const visible=()=>sessions.filter(s=>!favOnly||s.fav);
 const findMeta=id=>sessions.find(s=>s.id===id)||(related&&related.hits.find(s=>s.id===id));
+// Empresas plegadas: se recuerdan entre aperturas. localStorage puede no estar (o tirar): da igual.
+let folded=new Set();
+try{folded=new Set(JSON.parse(localStorage.getItem('folded')||'[]'));}catch(e){}
+function fold(co){
+  folded.has(co)?folded.delete(co):folded.add(co);
+  try{localStorage.setItem('folded',JSON.stringify([...folded]));}catch(e){}
+  renderList();
+}
 function renderList(){
-  const V=visible();let h='',g=null;
-  // Buscando, el orden es por relevancia y los grupos por fecha lo romperían: va el contador
-  if(query)h+=`<div class="rel">${V.length} ${V.length===1?'sesión':'sesiones'}</div>`;
-  for(const s of V){
-    if(!query){const k=groupOf(s.date);if(k!==g){g=k;h+=`<div class="rel">${esc(k)}</div>`;}}
-    h+=itemHtml(s);}
+  const V=visible();let h='';
+  // Buscando, el orden es por relevancia y agrupar lo rompería: lista plana con el contador
+  if(query){h+=`<div class="rel">${V.length} ${V.length===1?'sesión':'sesiones'}</div>`
+    +V.map(itemHtml).join('');}
+  else{
+    // Bandeja arriba (por fecha), después cada Empresa plegable con sus Proyectos
+    const inbox=V.filter(s=>!s.project),co={};
+    for(const s of V)if(s.project){const[c,p='']=s.project.split('/');((co[c]??={})[p]??=[]).push(s);}
+    if(inbox.length||!Object.keys(co).length){
+      h+=`<div class="grp">Bandeja <span class="n">${inbox.length}</span></div>`;let g=null;
+      for(const s of inbox){const k=groupOf(s.date);if(k!==g){g=k;h+=`<div class="rel">${esc(k)}</div>`;}
+        h+=itemHtml(s);}}
+    for(const c of Object.keys(co).sort()){
+      const ps=co[c],n=Object.values(ps).reduce((a,x)=>a+x.length,0),f=folded.has(c);
+      h+=`<div class="grp co" onclick='fold(${jsarg(c)})'>${f?'▸':'▾'} ${esc(c)} <span class="n">${n}</span></div>`;
+      if(!f)for(const p of Object.keys(ps).sort())
+        h+=(p?`<div class="rel">${esc(p)}</div>`:'')+ps[p].map(itemHtml).join('');}
+  }
   if(favOnly&&!V.length)h+='<div class="rel">Sin favoritos todavía</div>';
   if(related&&related.hits.length)      // sugerencias del buscador, siempre marcadas como tales
     h+=`<div class="rel">Relacionados con: ${esc(related.terms.join(', '))}</div>`
@@ -543,9 +571,22 @@ function renderPane(){
     let t;$('#ta').oninput=e=>{cur.notes=e.target.value;
       clearTimeout(t);t=setTimeout(()=>pywebview.api.save_notes(s.id,e.target.value),600);};
   }else if(tab==='info'){
-    const P=s.paths||{},sh=P.shots||[];
+    const P=s.paths||{},sh=P.shots||[],[co='',pr='']=(s.project||'').split('/');
+    const opts=a=>[...new Set(a)].map(x=>`<option value="${esc(x)}">`).join('');
     p.className='content info';
     p.innerHTML=`
+      <h4>Proyecto</h4>
+      <div class="arow proj">
+        <input id="pco" list="dlco" placeholder="Empresa (vacío = Bandeja)" value="${esc(co)}"
+          aria-label="Empresa" onchange="saveProject()">
+        <input id="ppr" list="dlpr" placeholder="Proyecto" value="${esc(pr)}"
+          aria-label="Proyecto" onchange="saveProject()">
+        <datalist id="dlco">${opts((s.projects||[]).map(x=>x.split('/')[0]))}</datalist>
+        <datalist id="dlpr">${opts((s.projects||[]).map(x=>x.split('/')[1]||'').filter(Boolean))}</datalist>
+      </div>
+      <input id="ptags" class="tags" placeholder="Tags: medidor virtual, scada…" aria-label="Tags"
+        value="${esc((s.tags||[]).join(', '))}" onchange="saveProject()">
+      <div class="hint">Al cambiarlo, los archivos de la sesión se mueven a notas/Empresa/Proyecto.</div>
       <h4>Transcripción</h4>
       <div class="path" title="Mostrar en el Explorador" onclick='reveal(${jsarg(P.json)})'
         >${esc(P.json)}</div>
@@ -592,6 +633,14 @@ async function copyText(txt,ok){
 }
 const copyTranscript=()=>copyText(turnsOf(cur).map(x=>(x.who?x.who+': ':'')+x.text).join('\n\n'),
                                   'Transcripción copiada ✓');
+async function saveProject(){
+  const id=cur.id,pj=[$('#pco').value.trim(),$('#ppr').value.trim()].filter(Boolean).join('/');
+  const r=await pywebview.api.set_project(id,pj,$('#ptags').value);
+  if(!r.ok)return toast('⚠ No se pudo mover la sesión');
+  const m=findMeta(id);if(m){m.project=r.project;m.tags=r.tags;}
+  if(cur&&cur.id===id){cur.project=r.project;cur.tags=r.tags;}
+  renderList();toast(r.project?'Movida a '+r.project+' ✓':'En la Bandeja ✓');
+}
 async function openFolder(){             // la carpeta del proyecto, con la sesión seleccionada
   const r=await pywebview.api.open_folder(cur.id);
   if(!r.ok)toast('⚠ '+(r.msg||'No se pudo abrir la carpeta'));

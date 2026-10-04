@@ -719,7 +719,8 @@ def sync_index():
                 continue                            # un .json que no es sesión: no se indexa
             _drop(c, sid)
             body = "\n".join(x for x in (s.get("transcript"), s.get("notes"),
-                                         s.get("summary"), s.get("minuta")) if x)
+                                         s.get("summary"), s.get("minuta"),
+                                         s.get("project"), " ".join(s.get("tags") or [])) if x)
             c.execute("insert into notes(sid, name, body) values(?,?,?)",
                       (sid, s.get("name") or "", body))
             c.execute("insert into stamp values(?,?)", (sid, mt))
@@ -1568,6 +1569,33 @@ def clean_project(p):
     return "/".join([x for x in parts if x and x != INBOX][:2])
 
 
+def list_projects():
+    """'Empresa/Proyecto' (o 'Empresa' a secas) de las carpetas con sesiones/, el último tocado
+    primero. La Bandeja no: es la ausencia de proyecto."""
+    out = []
+    if os.path.isdir(LIB):
+        for co in os.listdir(LIB):
+            dco = os.path.join(LIB, co)
+            if co.startswith(".") or co == INBOX or not os.path.isdir(dco):
+                continue
+            for rel, d in [(co, dco)] + [(f"{co}/{p}", os.path.join(dco, p)) for p in os.listdir(dco)
+                                         if p not in SUBDIRS and not p.startswith(".")]:
+                if os.path.isdir(os.path.join(d, "sesiones")):
+                    out.append((os.path.getmtime(d), rel))
+    return [p for _, p in sorted(out, reverse=True)]
+
+
+def active_project():
+    """Donde caen las sesiones nuevas: se elige en la bandeja ANTES de grabar ('' = Bandeja)."""
+    return load_settings().get("active_project") or ""
+
+
+def set_active_project(p):
+    st = load_settings()
+    st["active_project"] = clean_project(p)
+    save_settings(st)
+
+
 def _seg_at(segs, offset):
     """Id del último segmento que empezó antes del evento, o None."""
     if offset is None or not segs:
@@ -2196,6 +2224,8 @@ class Widget:
         self._hot = False             # se apretó el atajo global (lo levanta otro hilo)
         self._tray_ask = None         # pedido del icono de la bandeja (lo deja su hilo)
         self._tray_rec = None         # recording que muestra el menú de la bandeja (ver _loop)
+        self._active = None           # proyecto activo (settings.json), lo lee _read_theme
+        self.rec_project = ""         # el proyecto activo cuando se apretó grabar
         self.mon = None               # Recorder sin WAV que escucha sin grabar (ver _monitor)
         self._ask_on = True           # «Avisarme si detecto una reunión sin grabar»
         self._hist = __import__("collections").deque()   # (t, voz micro, voz PC) del monitor
@@ -2259,9 +2289,14 @@ class Widget:
             log.warning("sin icono en la bandeja", exc_info=True)
             return None
         ask = lambda a: (lambda *_: setattr(self, "_tray_ask", a))
+        projs = lambda: [pystray.MenuItem(p or "Bandeja", ask(("proj", p)), radio=True,
+                                          checked=lambda _, p=p: self._active == p)
+                         for p in [""] + list_projects()[:8]]
         menu = pystray.Menu(
             pystray.MenuItem("Mostrar / ocultar", ask("vis"), default=True),   # clic izquierdo
             pystray.MenuItem(lambda _: "Detener" if self.recording else "Grabar", ask("rec")),
+            # se elige ANTES de grabar; cambiarlo a mitad no mueve la sesión en curso
+            pystray.MenuItem("Proyecto activo", pystray.Menu(projs)),
             pystray.MenuItem("Abrir sesiones", lambda *_: launch_window()),
             pystray.MenuItem("Salir", ask("quit")))
         return pystray.Icon("TakeMyNotes", Image.open(res("ui/icon.ico")), "TakeMyNotes", menu)
@@ -2276,10 +2311,16 @@ class Widget:
             self.toggle()
         elif a == "quit":
             self._quit()
+        elif isinstance(a, tuple) and a[0] == "proj":
+            set_active_project(a[1])
+            self._active = a[1]
+            if self.tray:
+                self.tray.update_menu()   # pystray guarda el menú armado: la marca no se mueve sola
         if self.tray and self._tray_rec != self.recording:
             self._tray_rec = self.recording
-            self.tray.title = "TakeMyNotes · grabando" if self.recording else "TakeMyNotes"
-            self.tray.update_menu()
+            self.tray.title = (f"TakeMyNotes · grabando · {self.rec_project or 'Bandeja'}"
+                               if self.recording else "TakeMyNotes")
+            self.tray.update_menu()       # también trae los proyectos nuevos
 
     # --- «¿grabo?» (punto 9b) ---
     def _monitor(self, on):
@@ -2401,6 +2442,10 @@ class Widget:
         st = load_settings()
         self._pal = DARK if dark_mode(st.get("theme", "auto")) else LIGHT
         self._ask_on = st.get("ask_record", True)
+        if st.get("active_project", "") != self._active:
+            self._active = st.get("active_project", "")
+            if getattr(self, "tray", None):
+                self.tray.update_menu()
         edge = st.get("edge") if st.get("edge") in EDGES else "top"
         if edge != self.edge:
             self.edge = edge
@@ -2501,7 +2546,8 @@ class Widget:
                 return
             rec, sid, self.rec = self.rec, self.rec_id, None
             self.recording = False
-            self._save_session(rec, sid, self._take_notes(), events=self.events)   # síncrono
+            self._save_session(rec, sid, self._take_notes(), events=self.events,
+                               project=self.rec_project)   # síncrono
         if self.jobs:
             from tkinter import messagebox
             if not messagebox.askyesno("TakeMyNotes", f"Faltan {self.jobs} transcripción(es) por "
@@ -2914,6 +2960,7 @@ class Widget:
                 self.rec = None; self.label = "error audio"; self._draw(); return
             self.recording = True; self.t0 = time.time(); self.pause_t0 = 0; self._ndev = 0
             self.events = []
+            self.rec_project = active_project()
             self.label = self.idle = ""; self._draw()
         else:
             self.recording = False; self.idle = ""; self.pause_t0 = 0
@@ -2925,20 +2972,22 @@ class Widget:
             self.label = ""; self._draw()
             # los eventos viajan como argumento, igual que las notas: toggle vacía self.events
             # al arrancar la siguiente, y leerlo desde el hilo de _finish sería una carrera
-            threading.Thread(target=self._finish, args=(rec, sid, notes, idle_stop, self.events),
+            threading.Thread(target=self._finish, args=(rec, sid, notes, idle_stop, self.events,
+                                                        self.rec_project),
                              daemon=True).start()
 
-    def _finish(self, rec, sid, notes="", idle_stop=False, events=()):
+    def _finish(self, rec, sid, notes="", idle_stop=False, events=(), project=""):
         """En un hilo de fondo: el botón de grabar queda libre desde ya, así que se puede arrancar
         la reunión siguiente mientras esta se transcribe (do_transcription las hace de a una)."""
         try:
-            self._save_session(rec, sid, notes, idle_stop, events)
-            launch_window()
+            self._save_session(rec, sid, notes, idle_stop, events, project)
+            # en la Bandeja: la ventana la abre con el selector de proyecto en foco
+            launch_window("" if project else f"classify:{sid}")
             do_transcription(sid)
         finally:
             self.jobs -= 1                    # el tick de _loop lo repinta
 
-    def _save_session(self, rec, sid, notes="", idle_stop=False, events=()):
+    def _save_session(self, rec, sid, notes="", idle_stop=False, events=(), project=""):
         rec.finish()
         mic_silent = canal_mudo(rec.mic_voice, rec.mic_blocks)
         loop_silent = canal_mudo(rec.loop_voice, rec.loop_blocks)
@@ -2959,7 +3008,7 @@ class Widget:
                        "time": t0.strftime("%H:%M"), "dur": dur, "status": "pending",
                        "pid": os.getpid(),   # si este proceso muere, la sesión se ve interrumpida
                        "transcript": "", "notes": notes, "summary": "", "chat": [],
-                       "events": list(events),
+                       "events": list(events), "project": project,
                        "warn": ", ".join(warn),
                        "mic_silent": mic_silent, "loop_silent": loop_silent})
 
@@ -3129,13 +3178,14 @@ class Api:
     def _slim(s):
         """Lo que la lista necesita de una sesión, sin la transcripción de 70k chars."""
         d = {k: s.get(k) for k in ("id", "name", "date", "time", "dur", "status", "stage",
-                                   "fav", "pid", "sum_error")}
+                                   "fav", "pid", "sum_error", "project", "tags")}
         d["summary"], d["transcript"] = bool(s.get("summary")), bool(s.get("transcript"))
         return d
 
     def _meta(self, s):
         s = _view(s)
         m = {k: s.get(k) for k in ("id", "name", "date", "time", "dur", "status", "stage")}
+        m["project"], m["tags"] = s.get("project") or "", s.get("tags") or []
         m["fav"] = bool(s.get("fav"))
         # sin acta: falló el resumen. La lista lo marca con un punto, antes solo se veía al abrirla
         m["nosum"] = bool(s.get("sum_error")) or (s.get("status") == "done" and not s.get("stage")
@@ -3226,7 +3276,16 @@ class Api:
             return 0
 
     def get_session(self, sid):
-        return dict(_view(load_session(sid)), paths=self._paths(sid))
+        return dict(_view(load_session(sid)), paths=self._paths(sid), projects=list_projects())
+
+    def set_project(self, sid, project, tags=None):
+        """Pestaña Info: Empresa/Proyecto y tags. Publica, y eso mueve los archivos."""
+        kw = {"project": clean_project(project)}
+        if tags is not None:
+            kw["tags"] = [t for t in (x.strip() for x in re.split(r"[,#]", tags)) if t][:20]
+        s = _patch(sid, **kw)
+        republish(sid)
+        return {"ok": bool(s), "project": kw["project"], "tags": (s or {}).get("tags", [])}
 
     def copy_text(self, text=""):
         """Copia texto al portapapeles (CF_UNICODETEXT). pywebview no expone clipboard y
@@ -4010,6 +4069,18 @@ def selftest():
     shutil.rmtree(NOTAS); os.replace(NOTAS + "_bak", NOTAS)
     os.remove(spath(pid_))                              # la copia apartada todavía la tenía
 
+    # 7: proyecto desde la pestaña Info (saneado), y la lista lo trae
+    store_session({"id": "20261003_090000", "name": "Con proyecto", "date": "2026-10-03",
+                   "status": "done", "transcript": "Yo: hola Melaza"})
+    r = api.set_project("20261003_090000", " A/B:C. ", "scada, medidor virtual")
+    assert r["project"] == "A/BC" and r["tags"] == ["scada", "medidor virtual"], r
+    assert os.path.isdir(os.path.join(LIB, "A", "BC", "sesiones"))
+    assert list_projects() == ["A/BC"] and api.get_session("20261003_090000")["projects"] == ["A/BC"]
+    m = {x["id"]: x for x in api.list_sessions()}["20261003_090000"]
+    assert m["project"] == "A/BC" and m["tags"] == ["scada", "medidor virtual"], m
+    assert search_index("BC")[0][0] == "20261003_090000", "el proyecto se busca"
+    api.delete_session("20261003_090000")
+
     api.delete_session("s1")                                       # borra JSON + fila del índice
     assert not os.path.exists(spath("s1"))
     assert search_index("presupuesto") == []
@@ -4414,6 +4485,9 @@ def selftest():
     w.toggle = lambda: toggles.append(1)
     w._hot = True; w._loop()
     assert not w._hot and toggles == [1]
+    w._tray_ask = ("proj", "A/B"); w._loop()       # 7: proyecto activo desde la bandeja
+    assert active_project() == "A/B" and w._active == "A/B"
+    w._tray_ask = ("proj", ""); w._loop(); assert active_project() == ""
     w._tray_ask = "rec"; w._loop()                 # punto 2: la bandeja llega a toggle()
     assert w._tray_ask is None and toggles == [1, 1]
     del w.toggle
