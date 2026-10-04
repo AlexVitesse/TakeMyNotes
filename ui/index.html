@@ -100,6 +100,11 @@
     <div class="hint" id="amsg">5 segundos: habla y pon algo a sonar. Mejor saberlo antes que al
       terminar una reunión.</div>
   </div>
+  <div class="row">
+    <label>Carpeta notas/</label>
+    <div class="arow"><button class="pill ghost sm" id="pbtn" onclick="publishAll()">Publicar todas las sesiones</button></div>
+    <div class="hint" id="pmsg">Las sesiones de antes van a notas/_Bandeja, con su transcripción, capturas y minuta. De ahí se clasifican.</div>
+  </div>
   <h4 class="sect">Inteligencia artificial</h4>
   <div class="row">
     <label>API key de Groq</label>
@@ -840,6 +845,11 @@ async function testAudio(){
   $('#amsg').textContent=(ok('mic')?'Micrófono ✓':'Micrófono: sin señal')+' · '
     +(ok('loop')?'Audio de la PC ✓':'Audio de la PC: sin señal (¿sonaba algo?)');
   $('#amsg').className='hint '+(ok('mic')&&ok('loop')?'ok':'err');
+}
+async function publishAll(){
+  $('#pbtn').disabled=true;$('#pmsg').textContent='Publicando…';
+  const r=await pywebview.api.publish_all();
+  $('#pbtn').disabled=false;$('#pmsg').textContent=r.msg;
 }
 async function testKey(){$('#smsg').textContent='Probando…';$('#smsg').className='msg';
   // prueba las dos: la de Gemini es la que va a resumir, así que un dedazo ahí tiene que verse acá

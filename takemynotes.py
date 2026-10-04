@@ -198,16 +198,6 @@ def chan_path(sid, which):
     return os.path.join(NOTAS, f"_{sid}_{which}.wav")
 
 
-def shots(sid):
-    """Capturas de pantalla de una sesión, en orden. El índice va en el nombre del archivo: no
-    hay nada que guardar en el JSON ni que sincronizar entre los dos procesos."""
-    if not os.path.isdir(NOTAS):
-        return []
-    pre = f"{sid}_shot"
-    return sorted(os.path.join(NOTAS, f) for f in os.listdir(NOTAS)
-                  if f.startswith(pre) and f.endswith(".png"))
-
-
 APP_FILE = re.compile(r"(\d{8}_\d{6}(_shot\d+\.png|\.json|\.json\.bak|\.wav|\.md)|_.+\.wav|\.search\.db"
                       r"|takemynotes-\w+\.log(\.\d+)?)$")
 
@@ -236,7 +226,9 @@ def migrate_app_dir():
                  "captured_at": datetime.datetime.fromtimestamp(os.path.getmtime(p)).astimezone()
                                 .isoformat(timespec="seconds"),
                  "during_session": True, "file": ".app/" + os.path.basename(p)}
-                for i, p in enumerate(shots(s["id"]), 1)]
+                for i, p in enumerate(sorted(
+                    os.path.join(NOTAS, f) for f in os.listdir(NOTAS)
+                    if f.startswith(s["id"] + "_shot") and f.endswith(".png")), 1)]
             store_session(s)
 
 
@@ -1479,6 +1471,7 @@ def _do_transcription(sid):
             pass
     if alive:
         auto_summary(sid)
+        republish(sid)                # haya salido o no el acta: la fuente es la transcripción
 
 
 def net_up(host="api.groq.com", port=443, timeout=2):
@@ -1541,6 +1534,222 @@ def store_summary(sid, text):
     return _patch(sid, fn, summary=text, stage=None, sum_error=None, done=None)
 
 
+# ---------- la bóveda: Empresa/Proyecto/{sesiones,media,minutas,resumen,bugs} ----------
+INBOX = "_Bandeja"                 # sesiones sin proyecto: mismo árbol por dentro
+SUBDIRS = ("sesiones", "media", "minutas", "resumen", "bugs")
+
+
+def slug(name):
+    """'Reunión inicial: ADM' -> 'reunion-inicial-adm'. Para los nombres de archivo."""
+    import unicodedata
+    s = unicodedata.normalize("NFKD", name or "").encode("ascii", "ignore").decode().lower()
+    return re.sub(r"[^a-z0-9]+", "-", s).strip("-")[:40].strip("-") or "sin-titulo"
+
+
+def clean_project(p):
+    """'Empresa/Proyecto' sin lo que Windows no deja en un nombre de carpeta, sin espacios a los
+    lados ni puntos al final. Dos niveles como máximo. '' = la Bandeja."""
+    parts = [re.sub(r'[\\/:*?"<>|]', "", x).strip().rstrip(". ") for x in (p or "").split("/")]
+    return "/".join([x for x in parts if x and x != INBOX][:2])
+
+
+def _seg_at(segs, offset):
+    """Id del último segmento que empezó antes del evento, o None."""
+    if offset is None or not segs:
+        return None
+    i = bisect_right([g["start"] for g in segs], offset)
+    return segs[i - 1]["id"] if i else None
+
+
+def _next_code(d):
+    nums = [int(m.group(1)) for f in os.listdir(os.path.join(d, "sesiones"))
+            if (m := re.match(r"S(\d+)_", f))]
+    return f"S{max(nums, default=0) + 1:03d}"
+
+
+def _prune(d):
+    """Si al proyecto no le queda ni un archivo, se borra entero (y la empresa si se quedó sin
+    proyectos). Con algo adentro no se toca: resumen/ y bugs/ vacíos son parte del árbol."""
+    if not os.path.isdir(d) or any(f for _, _, f in os.walk(d)):
+        return
+    import shutil
+    shutil.rmtree(d, ignore_errors=True)
+    parent = os.path.dirname(d)
+    if os.path.abspath(parent) != os.path.abspath(LIB) and os.path.isdir(parent) \
+            and not os.listdir(parent):
+        os.rmdir(parent)
+
+
+def _segments_of(s):
+    """Los segmentos, o (sesiones de antes del 3a) los turnos haciendo de segmentos."""
+    return s.get("segments") or [{"id": i, "start": x.get("t", 0), "end": x.get("t", 0),
+                                  "speaker": x.get("who", ""), "text": x.get("text", "")}
+                                 for i, x in enumerate(s.get("turns") or [])]
+
+
+def _source_paths(rel, code, base):
+    d = os.path.join(LIB, rel)
+    return (os.path.join(d, "sesiones", base + ".json"), os.path.join(d, "minutas", base + ".md"),
+            os.path.join(d, "media", code))
+
+
+def publish(sid):
+    """Publica la sesión en LIB/<proyecto o _Bandeja>/: la fuente original
+    sesiones/S###_<fecha>_<slug>.json (transcripción, notas, eventos; nada generado por IA), las
+    capturas en media/S###/ y la minuta en minutas/. Se llama al terminar el acta y cada vez que
+    cambia algo que se publica (nombre, proyecto, notas, minuta, hablantes). Mover o renombrar
+    mueve los archivos; al cambiar de proyecto cambia el código. Todo bajo el mutex de _patch:
+    dos procesos calculando «el máximo S### más uno» a la vez sacarían el mismo código.
+    -> la sesión interna actualizada, o None si no hay nada que publicar."""
+    with _patch_lock():
+        if not os.path.exists(spath(sid)):
+            return None
+        s = load_session(sid)
+        if s.get("status") != "done":
+            return None                       # sin transcripción no hay fuente
+        rel = clean_project(s.get("project")) or INBOX
+        d = os.path.join(LIB, rel)
+        for x in SUBDIRS:
+            os.makedirs(os.path.join(d, x), exist_ok=True)
+        old = s.get("lib") or {}
+        code = old["code"] if old.get("dir") == rel and old.get("code") else _next_code(d)
+        base = f"{code}_{s.get('date') or ''}_{slug(s.get('name'))}"
+        src, md, media = _source_paths(rel, code, base)
+        if old.get("base") and (old["dir"], old["base"]) != (rel, base):   # renombrar o mover
+            osrc, omd, _ = _source_paths(old["dir"], old["code"], old["base"])
+            for a, b in ((osrc, src), (omd, md)):
+                if os.path.exists(a):
+                    _replace(a, b)
+        # capturas: de donde estén (.app/ o la carpeta vieja) a media/S###/captura-NNN.png
+        segs = _segments_of(s)
+        os.makedirs(media, exist_ok=True)
+        caps = [e for e in s.get("events") or [] if e.get("type") == "capture" and e.get("file")]
+        for n, e in enumerate(caps, 1):
+            dst = os.path.join(media, f"captura-{n:03d}.png")
+            cur = lib_path(e["file"])
+            if os.path.abspath(cur) != os.path.abspath(dst) and os.path.exists(cur):
+                _replace(cur, dst)
+            if os.path.exists(dst):
+                e["file"] = os.path.relpath(dst, LIB).replace("\\", "/")
+        with open(os.path.join(media, "capturas.json"), "w", encoding="utf-8") as f:
+            json.dump([{"file": os.path.basename(e["file"]), "session_id": code,
+                        "event_id": e["id"]} for e in caps], f, ensure_ascii=False, indent=1)
+        if old.get("dir") and old["dir"] != rel:          # se movió de proyecto
+            om = _source_paths(old["dir"], old["code"], "")[2]
+            for p in (os.path.join(om, "capturas.json"), om):
+                try:
+                    os.remove(p) if p.endswith(".json") else os.rmdir(p)
+                except OSError:
+                    pass
+            _prune(os.path.join(LIB, old["dir"]))
+        # la fuente: inmutable en lo que transcribió Whisper
+        pub = {"id": code, "app_id": sid, "date": s.get("date"),
+               "start_time": session_start(sid).astimezone().isoformat(timespec="seconds"),
+               "duration": s.get("dur"), "description": s.get("name") or "",
+               "tags": s.get("tags") or [],
+               "transcription": {**(s.get("asr") or ASR), "text": s.get("transcript") or "",
+                                 "segments": segs},
+               "notes": s.get("notes") or "",
+               "events": [dict(e, segment_id=_seg_at(segs, e.get("offset")),
+                               file=f"../media/{code}/{os.path.basename(e['file'])}"
+                               if e.get("file") else None)
+                          for e in s.get("events") or []]}
+        if os.path.exists(src):
+            try:
+                prev = load_json(src)["transcription"]
+                who = {g["id"]: g.get("speaker") for g in segs}
+                for g in prev.get("segments") or []:   # el hablante es una etiqueta del usuario
+                    g["speaker"] = who.get(g["id"], g.get("speaker"))
+                pub["transcription"] = prev
+            except Exception:
+                log.warning("fuente ilegible, se reescribe: %s", src, exc_info=True)
+        tmp = src + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(pub, f, ensure_ascii=False, indent=1)
+        _replace(tmp, src)
+        if s.get("minuta"):
+            with open(md, "w", encoding="utf-8") as f:
+                f.write(minuta_md(s, code))
+        s["lib"] = {"dir": rel, "code": code, "base": base}
+        store_session(s)
+        return s
+
+
+def republish(sid):
+    """publish() que no tumba a quien la llama: publicar es un efecto, no el trabajo pedido."""
+    try:
+        return publish(sid)
+    except Exception:
+        log.exception("publicar %s", sid)
+
+
+def minuta_md(s, code):
+    """La minuta tal como va a minutas/ (Obsidian)."""
+    return s.get("minuta", "").rstrip() + "\n"
+
+
+def unpublish(s):
+    """Borra lo publicado de una sesión: si no, import_library la resucita al abrir la ventana."""
+    lib = s.get("lib") or {}
+    if not lib.get("base"):
+        return
+    import shutil
+    src, md, media = _source_paths(lib["dir"], lib["code"], lib["base"])
+    for p in (src, md):
+        try:
+            os.remove(p)
+        except OSError:
+            pass
+    shutil.rmtree(media, ignore_errors=True)
+    _prune(os.path.join(LIB, lib["dir"]))
+
+
+def import_library():
+    """Portable: sesiones publicadas (copiadas de otra instalación) que no tienen estado interno
+    se vuelven a crear desde la fuente, con su minuta si está. El acta queda vacía: se pide con
+    el botón (1 request); sola quemaría la cuota al importar 50 sesiones. -> cuántas importó."""
+    n = 0
+    for root, dirs, files in os.walk(LIB):
+        dirs[:] = [x for x in dirs if not x.startswith(".")]
+        if os.path.basename(root) != "sesiones":
+            continue
+        rel = os.path.relpath(os.path.dirname(root), LIB).replace("\\", "/")
+        for f in files:
+            if not f.endswith(".json"):
+                continue
+            try:
+                src = load_json(os.path.join(root, f))
+                sid = src["app_id"]
+                if os.path.exists(spath(sid)):
+                    continue
+                code, base, tr = src["id"], f[:-5], src.get("transcription") or {}
+                segs = tr.get("segments") or []
+                t0 = datetime.datetime.fromisoformat(src["start_time"]) if src.get("start_time") \
+                    else session_start(sid)
+                md = os.path.join(LIB, rel, "minutas", base + ".md")
+                s = {"id": sid, "name": src.get("description") or "", "date": src.get("date"),
+                     "time": t0.strftime("%H:%M"), "dur": src.get("duration") or 0,
+                     "status": "done", "transcript": tr.get("text") or "", "segments": segs,
+                     "asr": {k: v for k, v in tr.items() if k not in ("text", "segments")},
+                     "turns": dialog_turns([(g["start"], g.get("speaker", ""), g["text"], g["end"])
+                                            for g in segs]),
+                     "notes": src.get("notes") or "", "summary": "", "chat": [],
+                     "tags": src.get("tags") or [], "project": "" if rel == INBOX else rel,
+                     "events": [dict({k: v for k, v in e.items() if k != "segment_id"},
+                                     file=f"{rel}/media/{code}/{os.path.basename(e['file'])}"
+                                     if e.get("file") else None)
+                                for e in src.get("events") or []],
+                     "lib": {"dir": rel, "code": code, "base": base}}
+                if os.path.exists(md):
+                    s["minuta"] = "\n".join(x for x in open(md, encoding="utf-8").read().splitlines()
+                                            if not x.startswith("![](")).strip()
+                store_session(s)
+                n += 1
+            except Exception:
+                log.warning("no se pudo importar %s", f, exc_info=True)
+    return n
+
+
 # ---------- servidor de medios de notas/ (solo en el proceso de la ventana) ----------
 MEDIA_BASE = ""        # "http://127.0.0.1:<puerto>/<token>/" — lo pone window_main()
 MIMES = {".wav": "audio/wav", ".png": "image/png"}
@@ -1583,14 +1792,14 @@ def start_media_server():
             pass                  # el .exe no tiene consola; lo que importa ya va al log de la app
 
         def _resolve(self):
-            """Ruta pedida -> archivo real, o None. Solo archivos que estén DIRECTAMENTE en
-            notas/: descarta el token que no coincide, los .., las subcarpetas y las absolutas."""
-            parts = self.path.lstrip("/").split("?")[0].split("/")
-            if len(parts) != 2 or not secrets.compare_digest(   # .encode: la URL puede no ser ASCII
-                    parts[0].encode("utf-8", "replace"), token.encode()):
-                return None
-            p = os.path.join(NOTAS, unquote(parts[1]))
-            if os.path.dirname(os.path.abspath(p)) != os.path.abspath(NOTAS):
+            """Ruta pedida -> archivo real, o None. Solo audio e imágenes que estén dentro de
+            notas/ (LIB): descarta el token que no coincide, los .., las absolutas y cualquier
+            otra extensión (un settings.json o un JSON de sesión no se sirven)."""
+            tok, _, rel = self.path.lstrip("/").split("?")[0].partition("/")
+            if not secrets.compare_digest(tok.encode("utf-8", "replace"), token.encode()):
+                return None                 # .encode: la URL puede no ser ASCII
+            p = os.path.abspath(os.path.join(LIB, unquote(rel)))
+            if (not in_lib(p) or os.path.splitext(p)[1].lower() not in MIMES):
                 return None
             return p if os.path.isfile(p) else None
 
@@ -1636,12 +1845,26 @@ def start_media_server():
     return f"http://127.0.0.1:{srv.server_port}/{token}/"
 
 
+def lib_path(rel):
+    """Ruta relativa a notas/ (con /, como va en los JSON) -> ruta del sistema."""
+    return os.path.normpath(os.path.join(LIB, rel))
+
+
+def in_lib(p):
+    """¿p está dentro de notas/? Lo único que la ventana puede servir o abrir."""
+    try:
+        return os.path.commonpath([os.path.abspath(p), os.path.abspath(LIB)]) == \
+            os.path.abspath(LIB)
+    except ValueError:              # otra unidad
+        return False
+
+
 def media_url(path):
     """URL para un archivo de notas/, o "" si no hay servidor (proceso del widget) o no existe."""
     from urllib.parse import quote
-    if not MEDIA_BASE or not path or not os.path.exists(path):
+    if not MEDIA_BASE or not path or not os.path.exists(path) or not in_lib(path):
         return ""
-    return MEDIA_BASE + quote(os.path.basename(path))
+    return MEDIA_BASE + quote(os.path.relpath(path, LIB).replace("\\", "/"))
 
 
 # ---------- procesos: liveness y una sola instancia de cada uno ----------
@@ -2962,7 +3185,8 @@ class Api:
         reproducirlo. Las dos cosas: la pestaña Info muestra la ruta real (cuando algo se hace
         raro es lo primero que uno quiere ver) y el reproductor necesita la URL."""
         wav = os.path.join(NOTAS, f"{sid}.wav")
-        sh = shots(sid)
+        sh = [p for p in (lib_path(e["file"]) for e in load_session(sid).get("events") or []
+                          if e.get("type") == "capture" and e.get("file")) if os.path.exists(p)]
         return {"json": spath(sid), "audio": wav if os.path.exists(wav) else "",
                 "audio_url": media_url(wav), "shots": sh,
                 "shot_urls": [media_url(p) for p in sh], "dir": NOTAS}
@@ -3038,10 +3262,10 @@ class Api:
 
     def open_path(self, p, select=False):
         """Abre un archivo con el programa del sistema, o lo muestra en el Explorador.
-        Solo archivos que estén EN notas/: la vista es local y de confianza, pero un startfile
+        Solo lo que esté dentro de notas/: la vista es local y de confianza, pero un startfile
         con ruta libre es un agujero gratis y no cuesta nada no dejarlo abierto."""
         p = os.path.abspath(p or "")
-        if os.path.dirname(p) != os.path.abspath(NOTAS) or not os.path.exists(p):
+        if not in_lib(p) or not os.path.exists(p):
             return {"ok": False}
         if select:
             subprocess.Popen(f'explorer /select,"{p}"')   # explorer devuelve 1 aunque funcione
@@ -3052,7 +3276,9 @@ class Api:
     # Todo lo que escribe pasa por _patch: leer-modificar-escribir con load/store completos
     # pisaba lo que el widget guardara en el medio (el patch final de una transcripción).
     def save_notes(self, sid, notes):
-        return {"ok": bool(_patch(sid, notes=notes))}
+        ok = bool(_patch(sid, notes=notes))
+        republish(sid)
+        return {"ok": ok}
 
     def toggle_fav(self, sid):
         s = _patch(sid, lambda s: s.update(fav=not s.get("fav")))
@@ -3061,6 +3287,8 @@ class Api:
     def rename_session(self, sid, name):
         n = clean_name(name)
         s = _patch(sid, name=n) if n else load_session(sid)
+        if n:
+            republish(sid)                # el slug del archivo sale del nombre
         return {"ok": bool(s), "name": (s or {}).get("name", "")}
 
     def rename_speaker(self, sid, old, new):
@@ -3074,9 +3302,14 @@ class Api:
             for t in s.get("turns") or []:
                 if t.get("who") == old:
                     t["who"] = new
+            for g in s.get("segments") or []:
+                if g.get("speaker") == old:
+                    g["speaker"] = new
             s["transcript"] = re.sub(r"(^|\n\n)" + re.escape(old) + ": ",
                                      lambda m: m.group(1) + new + ": ", s.get("transcript") or "")
-        return {"ok": bool(_patch(sid, fn)), "who": new}
+        ok = bool(_patch(sid, fn))
+        republish(sid)                    # el speaker de los segmentos publicados lo sigue
+        return {"ok": ok, "who": new}
 
     def toggle_done(self, sid, i):
         """Tilde de una acción del acta. Se guarda el índice del bullet en s["done"] y el texto
@@ -3134,17 +3367,29 @@ class Api:
     def delete_session(self, sid):
         # Primero el JSON, que ES la sesión: si no se pudo borrar, no se toca nada más y se dice.
         # Antes el error se tragaba y la UI decía "eliminada" con la sesión todavía en disco.
+        try:
+            s = load_session(sid)
+        except Exception:
+            s = {}
         if not remove_session(sid):
             return {"ok": False, "msg": "No se pudo eliminar: el archivo está en uso. "
                                         "Prueba de nuevo en unos segundos."}
+        unpublish(s)                      # si no, import_library la resucita
+        caps = [lib_path(e["file"]) for e in s.get("events") or [] if e.get("file")]
         for p in [os.path.join(NOTAS, f"{sid}.wav"), os.path.join(NOTAS, f"{sid}.md"),
-                  chan_path(sid, "mic"), chan_path(sid, "loop")] + shots(sid):
+                  chan_path(sid, "mic"), chan_path(sid, "loop")] + caps:
             try:
-                os.remove(p)
+                _aguanta(os.remove, p)    # la ventana pudo estar sirviéndola recién
             except OSError:   # no existe, o lo está leyendo la transcripción: esa los borra al
                 pass          # terminar, porque su _patch final ve que la sesión ya no está
         drop_from_index(sid)
         return {"ok": True}
+
+    def publish_all(self):
+        """Configuración → «Publicar todas las sesiones»: las de antes del árbol van a la
+        Bandeja, y de ahí se clasifican."""
+        n = sum(bool(republish(s["id"])) for s in list(iter_sessions()))
+        return {"ok": True, "msg": f"{n} sesiones publicadas en notas/ ✓"}
 
     def retry_transcription(self, sid):
         if not (os.path.exists(chan_path(sid, "mic")) or os.path.exists(chan_path(sid, "loop"))):
@@ -3218,6 +3463,7 @@ class Api:
             _patch(sid, stage=None, min_error=humano(e))
             return {"ok": False, "msg": humano(e)}
         _patch(sid, minuta=text, stage=None, min_error=None)
+        republish(sid)
         return {"ok": True, "minuta": text}
 
     def ask(self, sid, q):
@@ -3267,6 +3513,12 @@ def window_main():
         focus_window()        # ya estaba abierta (acceso del menú Inicio): traerla al frente
         return
     set_dpi_aware()
+    try:
+        n = import_library()          # notas/ copiada de otra instalación: que aparezca
+        if n:
+            log.info("importadas %d sesiones de notas/", n)
+    except Exception:
+        log.exception("importar notas/")
     try:
         MEDIA_BASE = start_media_server()
     except OSError:           # sin servidor la ventana funciona igual, sin audio ni capturas
@@ -3621,20 +3873,21 @@ def selftest():
     wav = os.path.join(NOTAS, "s6.wav")
     write_mono(wav, np.zeros(SR // 10, "float32"))
     assert api.get_session("s6")["paths"]["audio"] == wav
-    assert not api.open_path(os.path.join(BASE, "settings.json"))["ok"], "solo notas/"
+    assert not api.open_path(os.path.join(BASE, "takemynotes.py"))["ok"], "solo notas/"
     assert not api.open_path(os.path.join(NOTAS, "no-existe.wav"))["ok"]
     assert api.delete_audio("s6")["paths"]["audio"] == ""          # se borra solo el .wav
     assert not os.path.exists(wav) and os.path.exists(spath("s6"))
-    assert shots("s6") == []
+    assert api.get_session("s6")["paths"]["shots"] == []
     grab_png(os.path.join(NOTAS, "s6_shot01.png"))                 # captura real del escritorio
-    assert shots("s6") == [os.path.join(NOTAS, "s6_shot01.png")]
-    assert api.get_session("s6")["paths"]["shots"] == shots("s6")
+    _patch("s6", events=[{"id": "E001", "type": "capture", "offset": 1.0,
+                          "file": ".app/s6_shot01.png"}])
+    assert api.get_session("s6")["paths"]["shots"] == [os.path.join(NOTAS, "s6_shot01.png")]
     # las URLs solo existen con el servidor de medios levantado (la ventana, no el widget)
     assert api.get_session("s6")["paths"]["shot_urls"] == [""]
     global MEDIA_BASE
     MEDIA_BASE = "http://127.0.0.1:1/tok/"
     P = api.get_session("s6")["paths"]
-    assert P["shot_urls"] == ["http://127.0.0.1:1/tok/s6_shot01.png"], P["shot_urls"]
+    assert P["shot_urls"] == ["http://127.0.0.1:1/tok/.app/s6_shot01.png"], P["shot_urls"]
     assert P["audio_url"] == "", "sin .wav no hay URL de audio"
     write_mono(wav, np.zeros(SR // 10, "float32"))
     assert api.get_session("s6")["paths"]["audio_url"].endswith("/s6.wav")
@@ -3657,16 +3910,85 @@ def selftest():
                      # %2F y no "/": si no, urllib normaliza el .. antes de mandarlo y el guard
                      # de _resolve() (el que importa) nunca se ejerce
                      (MEDIA_BASE + "..%2Fsettings.json", "salir de notas/ con .."),
-                     (MEDIA_BASE + "sub%2Fdir%2Fx.wav", "una subcarpeta"),
+                     (MEDIA_BASE + "settings.json", "algo que no es audio ni imagen"),
                      (otro_token + "s6.wav", "un token que no es")):
         try:
             urlopen(bad).read()
             assert False, "el servidor de medios aceptó " + why
         except HTTPError as e:
             assert e.code == 404, (why, e.code)
+    with urlopen(api.get_session("s6")["paths"]["shot_urls"][0]) as r:   # captura en subcarpeta
+        assert r.status == 200 and r.headers["Content-Type"] == "image/png"
     MEDIA_BASE = ""
     api.delete_session("s6")                                       # y se lleva las capturas
-    assert not os.path.exists(spath("s6")) and shots("s6") == []
+    assert not os.path.exists(spath("s6"))
+    assert not os.path.exists(os.path.join(NOTAS, "s6_shot01.png"))
+
+    # 5: publicar al árbol Empresa/Proyecto, e importar (portable)
+    import shutil
+    pid_ = "20261002_130652"
+    for n in (1, 2):
+        grab_png(os.path.join(NOTAS, f"{pid_}_shot{n:02d}.png"))
+    store_session({"id": pid_, "name": "Reunión inicial", "date": "2026-10-02", "time": "13:06",
+                   "dur": 120, "status": "done", "notes": "ojo con el SKU",
+                   "transcript": "Yo: hola\n\nLos demás: el presupuesto", "summary": "ACTA",
+                   "chat": [{"q": "x", "a": "y"}], "minuta": "# Minuta · Reunión inicial",
+                   "segments": [{"id": 0, "start": 0.0, "end": 5.0, "speaker": "Yo", "text": "hola"},
+                                {"id": 1, "start": 90.0, "end": 95.0, "speaker": "Los demás",
+                                 "text": "el presupuesto"}],
+                   "events": [{"id": "E001", "type": "capture", "offset": 3.0,
+                               "file": f".app/{pid_}_shot01.png"},
+                              {"id": "E002", "type": "capture", "offset": 92.5,
+                               "file": f".app/{pid_}_shot02.png"}]})
+    publish(pid_)
+    B = os.path.join(LIB, INBOX)
+    src = os.path.join(B, "sesiones", "S001_2026-10-02_reunion-inicial.json")
+    assert os.path.exists(src) and os.path.exists(os.path.join(B, "media", "S001", "captura-002.png"))
+    assert all(os.path.isdir(os.path.join(B, x)) for x in SUBDIRS)
+    assert not os.path.exists(os.path.join(NOTAS, f"{pid_}_shot01.png")), "las capturas se mueven"
+    pub = load_json(src)
+    assert not {"summary", "minuta", "chat"} & set(pub), "la fuente no lleva nada de la IA"
+    assert [e["segment_id"] for e in pub["events"]] == [0, 1]
+    assert pub["events"][0]["file"] == "../media/S001/captura-001.png"
+    assert load_json(os.path.join(B, "media", "S001", "capturas.json"))[1] == {
+        "file": "captura-002.png", "session_id": "S001", "event_id": "E002"}
+    assert open(os.path.join(B, "minutas", "S001_2026-10-02_reunion-inicial.md"),
+                encoding="utf-8").read().startswith("# Minuta")
+    MEDIA_BASE = start_media_server()                   # 5a.9: la ventana no queda ciega
+    P = api.get_session(pid_)["paths"]
+    assert P["shots"][0].endswith(os.path.join("media", "S001", "captura-001.png")), P["shots"]
+    with urlopen(P["shot_urls"][1]) as r:
+        assert r.status == 200
+    MEDIA_BASE = ""
+    api.rename_session(pid_, "Kickoff ADM")             # mismo S001, otro slug, sin duplicados
+    assert sorted(os.listdir(os.path.join(B, "sesiones"))) == ["S001_2026-10-02_kickoff-adm.json"]
+    src = os.path.join(B, "sesiones", "S001_2026-10-02_kickoff-adm.json")
+    tr = load_json(src)["transcription"]
+    _patch(pid_, segments=[dict(g, text="otro") for g in load_session(pid_)["segments"]])
+    publish(pid_)                                       # publicar dos veces no cambia lo transcrito
+    assert load_json(src)["transcription"] == tr
+    _patch(pid_, segments=tr["segments"])
+    api.rename_speaker(pid_, "Los demás", "Acme")       # el hablante sí sigue al usuario
+    g1 = load_json(src)["transcription"]["segments"][1]
+    assert g1["speaker"] == "Acme" and g1["text"] == "el presupuesto", g1
+    _patch(pid_, project="B/C"); publish(pid_)          # mover: S001 en la carpeta nueva
+    C = os.path.join(LIB, "B", "C")
+    assert os.path.exists(os.path.join(C, "sesiones", "S001_2026-10-02_kickoff-adm.json"))
+    assert os.path.exists(os.path.join(C, "media", "S001", "captura-001.png"))
+    assert not os.path.exists(B), "la Bandeja vacía se borra"
+    os.replace(NOTAS, NOTAS + "_bak"); os.makedirs(NOTAS)   # otra instalación: solo la bóveda
+    assert import_library() == 1 and import_library() == 0
+    s_ = load_session(pid_)
+    assert s_["project"] == "B/C" and s_["name"] == "Kickoff ADM" and s_["notes"] == "ojo con el SKU"
+    assert s_["minuta"] == "# Minuta · Reunión inicial" and s_["summary"] == ""
+    assert [e["file"] for e in s_["events"]] == ["B/C/media/S001/captura-001.png",
+                                                 "B/C/media/S001/captura-002.png"]
+    assert s_["turns"][1]["who"] == "Acme"
+    api.delete_session(pid_)                            # borrada no resucita al importar
+    assert import_library() == 0 and not os.path.exists(spath(pid_))
+    assert not os.path.exists(os.path.join(LIB, "B")), "proyecto vacío: se borra"
+    shutil.rmtree(NOTAS); os.replace(NOTAS + "_bak", NOTAS)
+    os.remove(spath(pid_))                              # la copia apartada todavía la tenía
 
     api.delete_session("s1")                                       # borra JSON + fila del índice
     assert not os.path.exists(spath("s1"))
