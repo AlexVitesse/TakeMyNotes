@@ -837,6 +837,19 @@ def dialog_turns(segs):
     return out
 
 
+def seg_dicts(segs):
+    """Los segmentos de Whisper tal cual, para la fuente original (sesiones/*.json). Los turnos
+    los agrupan y pierden el inicio y el fin de cada frase; esto no. `speaker` no está en el
+    formato de Dani pero es lo único que dice quién habló."""
+    return [{"id": i, "start": round(t, 1), "end": round(e[0] if e else t, 1), "speaker": who,
+             "text": x}
+            for i, (t, who, x, *e) in enumerate(sorted((s for s in segs if s[2]),
+                                                       key=lambda s: s[0]))]
+
+
+ASR = {"language": "es", "provider": "groq", "model": WHISPER}
+
+
 def format_dialog(segs):
     """La misma conversación en texto plano ("Etiqueta: lo que dijo"): es lo que se indexa en
     FTS5, lo que se le manda a Groq para resumir y lo que leen las sesiones viejas, que se
@@ -1384,6 +1397,7 @@ def _do_transcription(sid):
                 segs = [(t, "", x, *e) for t, lbl, x, *e in segs if lbl != me]
                 warn.append("el micrófono captó el audio de la PC, así que no se pudieron "
                             "separar los hablantes (usá auriculares)")
+        upd["segments"], upd["asr"] = seg_dicts(segs), ASR
         upd["turns"] = dialog_turns(segs)      # con tiempo: la ventana sincroniza el audio
         upd["transcript"] = format_dialog(segs)   # plano: es lo que se indexa y lo que va a Groq
         # el nombre lo trae el acta (ver split_title); sin nada que resumir, no hay acta
@@ -1886,6 +1900,7 @@ class Widget:
         self._ndev = 0                # dispositivos de audio ya vistos (ver _dev_change)
         self.t0 = 0
         self.pause_t0 = 0             # instante en que se pausó (0 = grabando normal)
+        self.events = []              # capturas de la grabación en curso, con su momento
         self.jobs = 0                 # transcripciones en curso o en cola en este proceso
         self._dragging = False        # arrastrando: no se repinta (ver _loop)
         self.label = self.idle = ""
@@ -2202,7 +2217,7 @@ class Widget:
                 return
             rec, sid, self.rec = self.rec, self.rec_id, None
             self.recording = False
-            self._save_session(rec, sid, self._take_notes())   # síncrono: el JSON no puede perderse
+            self._save_session(rec, sid, self._take_notes(), events=self.events)   # síncrono
         if self.jobs:
             from tkinter import messagebox
             if not messagebox.askyesno("TakeMyNotes", f"Faltan {self.jobs} transcripción(es) por "
@@ -2224,6 +2239,20 @@ class Widget:
     def _fmt(self):
         s = int((self.pause_t0 or time.time()) - self.t0) if self.recording else 0
         return f"{s // 3600:02d}:{s // 60 % 60:02d}:{s % 60:02d}"
+
+    def _elapsed(self):
+        """Segundos grabados: las pausas no cuentan, igual que en el audio. Así el offset de un
+        evento coincide con el start de los segmentos."""
+        return round((self.pause_t0 or time.time()) - self.t0, 1)
+
+    def _event(self, type_, **kw):
+        """Captura con su momento exacto: offset (lo que manda, no cambia si se vuelve a
+        transcribir) y captured_at (hora real, para cruzar con logs y alarmas)."""
+        n = len(self.events) + 1
+        self.events.append(dict(id=f"E{n:03d}", type=type_, offset=self._elapsed(),
+                                captured_at=datetime.datetime.now().astimezone()
+                                            .isoformat(timespec="seconds"),
+                                during_session=True, **kw))
 
     def _muted(self):
         return bool(self.rec and self.rec.mute_evt.is_set())
@@ -2537,9 +2566,12 @@ class Widget:
         esconderlo, y así no parpadea ni se pliega al capturar."""
         if not (self.recording and self.rec_id):
             return
-        sid, n = self.rec_id, len(shots(self.rec_id)) + 1
+        sid = self.rec_id
+        n = sum(e["type"] == "capture" for e in self.events) + 1
+        name = f"{sid}_shot{n:02d}.png"
         try:
-            grab_png(os.path.join(NOTAS, f"{sid}_shot{n:02d}.png"))
+            grab_png(os.path.join(NOTAS, name))
+            self._event("capture", file=name)
             msg = f"captura {n} ✓"
         except Exception:
             log.exception("captura de pantalla")
@@ -2597,6 +2629,7 @@ class Widget:
                 log.exception("no se pudo abrir el audio")
                 self.rec = None; self.label = "error audio"; self._draw(); return
             self.recording = True; self.t0 = time.time(); self.pause_t0 = 0; self._ndev = 0
+            self.events = []
             self.label = self.idle = ""; self._draw()
         else:
             self.recording = False; self.idle = ""; self.pause_t0 = 0
@@ -2606,20 +2639,22 @@ class Widget:
             # hilo el pill diría "listo" durante un tick, justo cuando el usuario mira
             self.jobs += 1
             self.label = ""; self._draw()
-            threading.Thread(target=self._finish, args=(rec, sid, notes, idle_stop),
+            # los eventos viajan como argumento, igual que las notas: toggle vacía self.events
+            # al arrancar la siguiente, y leerlo desde el hilo de _finish sería una carrera
+            threading.Thread(target=self._finish, args=(rec, sid, notes, idle_stop, self.events),
                              daemon=True).start()
 
-    def _finish(self, rec, sid, notes="", idle_stop=False):
+    def _finish(self, rec, sid, notes="", idle_stop=False, events=()):
         """En un hilo de fondo: el botón de grabar queda libre desde ya, así que se puede arrancar
         la reunión siguiente mientras esta se transcribe (do_transcription las hace de a una)."""
         try:
-            self._save_session(rec, sid, notes, idle_stop)
+            self._save_session(rec, sid, notes, idle_stop, events)
             launch_window()
             do_transcription(sid)
         finally:
             self.jobs -= 1                    # el tick de _loop lo repinta
 
-    def _save_session(self, rec, sid, notes="", idle_stop=False):
+    def _save_session(self, rec, sid, notes="", idle_stop=False, events=()):
         rec.finish()
         mic_silent = canal_mudo(rec.mic_voice, rec.mic_blocks)
         loop_silent = canal_mudo(rec.loop_voice, rec.loop_blocks)
@@ -2640,6 +2675,7 @@ class Widget:
                        "time": t0.strftime("%H:%M"), "dur": dur, "status": "pending",
                        "pid": os.getpid(),   # si este proceso muere, la sesión se ve interrumpida
                        "transcript": "", "notes": notes, "summary": "", "chat": [],
+                       "events": list(events),
                        "warn": ", ".join(warn),
                        "mic_silent": mic_silent, "loop_silent": loop_silent})
 
@@ -3108,7 +3144,8 @@ class Api:
             log.exception("sincronizar %s", sid)
             _patch(sid, stage=None)
             return {"ok": False, "msg": humano(e)}
-        _patch(sid, turns=dialog_turns(segs), transcript=format_dialog(segs), stage=None)
+        _patch(sid, turns=dialog_turns(segs), transcript=format_dialog(segs), stage=None,
+               segments=seg_dicts(segs), asr=ASR)
         return {"ok": True}
 
     def summarize(self, sid):
@@ -3791,6 +3828,8 @@ def selftest():
         assert s_["status"] == "done" and "stage" not in s_, s_
         assert s_["name"] == "Junta de prueba" and s_["summary"] == "DECIDIDO\n- algo"
         assert "hola equipo" in s_["transcript"]
+        assert s_["asr"]["model"] == WHISPER and s_["segments"][0]["id"] == 0   # 3a
+        assert any("hola equipo" in g["text"] for g in s_["segments"])
         assert wav_frames(os.path.join(NOTAS, f"{sid}.wav")) == SR * 3
         api.delete_session(sid)
     do_transcription("noexiste")                          # 3.1: borrada antes de arrancar
@@ -3950,6 +3989,14 @@ def selftest():
     assert w._no_signal() == "micrófono sin señal"
     w.rec.mic_voice = 1
     assert w._no_signal() == ""
+    # 3b: el offset de un evento no cuenta las pausas, y captured_at lleva zona horaria
+    w.events, w.pause_t0, w.t0 = [], 0, time.time() - 100
+    w._pause(); w.pause_t0 -= 20; w.t0 -= 20       # 20 s en pausa
+    w._pause(); w._event("capture", file="x.png")
+    e = w.events[0]
+    assert e["id"] == "E001" and abs(e["offset"] - 100) < 1, e
+    assert datetime.datetime.fromisoformat(e["captured_at"]).tzinfo, e
+    w.events = []
     # tooltips: por coordenadas, así que sobreviven al repintado de cada tick
     assert w._tip_at(Widget.REC, 26) == "rec" and w._tip_at(Widget.GEAR, 27) == "gear"
     assert w._tip_at(Widget.LVL + 2, 20) == "lvl" and w._tip_at(Widget.GRIP, 27) is None
