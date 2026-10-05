@@ -252,11 +252,11 @@ def migrate_app_dir():
             store_session(s)
 
 
-def grab_png(path):
-    """Captura de todo el escritorio a PNG. all_screens: con dos monitores el default agarra
-    solo el primario. El contexto de DPI se pone y se saca en este mismo hilo porque el proceso
-    del widget a propósito NO es DPI-aware (ver set_dpi_aware): sin esto Windows le miente el
-    tamaño de la pantalla y la captura sale escalada y borrosa."""
+def grab_png(path, hwnd=None):
+    """Captura de todo el escritorio a PNG (o solo de la ventana `hwnd`). all_screens: con dos
+    monitores el default agarra solo el primario. El contexto de DPI se pone y se saca en este
+    mismo hilo porque el proceso del widget a propósito NO es DPI-aware (ver set_dpi_aware): sin
+    esto Windows le miente el tamaño de la pantalla y la captura sale escalada y borrosa."""
     from PIL import ImageGrab
     u, old = ctypes.windll.user32, None
     try:
@@ -266,7 +266,15 @@ def grab_png(path):
     except Exception:            # Windows < 1703: sale a la resolución virtualizada y listo
         log.warning("captura sin DPI awareness", exc_info=True)
     try:
-        ImageGrab.grab(all_screens=True).save(path)
+        im = ImageGrab.grab(all_screens=True)
+        if hwnd:
+            r = wintypes.RECT()
+            u.GetWindowRect(hwnd, ctypes.byref(r))
+            if r.left <= -30000 or r.right <= r.left:      # minimizada: no hay nada que ver
+                raise ValueError("ventana minimizada")
+            vx, vy = u.GetSystemMetrics(76), u.GetSystemMetrics(77)   # origen del escritorio
+            im = im.crop((r.left - vx, r.top - vy, r.right - vx, r.bottom - vy))
+        im.save(path)
     finally:
         if old:
             u.SetThreadDpiAwarenessContext(old)
@@ -358,6 +366,32 @@ def ocr_png(path):
         log.warning("OCR de %s: %s", path, r.stderr.decode("utf-8", "replace")[-300:])
         return []
     return [x.strip() for x in r.stdout.decode("utf-8", "replace").splitlines() if x.strip()]
+
+
+# Palabras de la interfaz de Zoom/Meet/Teams que el OCR lee junto a los nombres
+UI_WORDS = set("""mute unmute share screen participants chat reactions record recording more leave
+end view gallery speaker video audio security apps whiteboards notes zoom workplace meeting host
+co-host guest me you raise hand join breakout rooms captions settings present presenting stop
+silenciar activar compartir pantalla participantes reacciones grabar grabando más salir finalizar
+vista galería orador seguridad aplicaciones notas reunión anfitrión invitado yo tú levantar mano
+unirse salas subtítulos configuración presentar presentando detener cámara micrófono""".split())
+
+
+def names_in(lines):
+    """Líneas de OCR de una reunión -> las que parecen nombres de persona: 2 a 4 palabras con
+    mayúscula inicial y el resto en minúscula («YouTube» o «INSTRUCCIONES», de una pantalla
+    compartida, no), solo letras, sin palabras de la interfaz. «Eric's screen» y «(Host)» se limpian.
+    # ponytail: heurística. Un nombre de una sola palabra («Jesús») o en minúsculas no entra;
+    # un título de pestaña con pinta de nombre sí. Por eso el acta los recibe como pista."""
+    out = []
+    for x in lines:
+        x = re.sub(r"[’']s\s+scre.*$|\(.*?\)", "", x).strip(" -·|")
+        ws = x.split()
+        if (2 <= len(ws) <= 4 and all(w[0].isupper() and w[1:].replace("-", "").islower()
+                                      and w.replace("-", "").isalpha() for w in ws)
+                and not {w.lower() for w in ws} & UI_WORDS):
+            out.append(" ".join(ws))
+    return out
 
 
 def ocr_events(sid):
@@ -1249,7 +1283,9 @@ punto. Después, el acta. La ÚLTIMA línea es "TEMAS: " y de 3 a 6 temas concre
 separados por coma: sustantivos que alguien buscaría ("sensores LoRa", "reporte diario"), no frases.
 Secciones, en este orden:
 QUIÉNES: una línea por persona con nombre, lado (de quien convoca / del cliente / no se sabe) y
-rol concreto (qué hace, no "participante"). Para el lado mirá quién dice "su/ustedes" hablando
+rol concreto (qué hace, no "participante"). Si viene PARTICIPANTES EN PANTALLA, son nombres
+leídos de la pantalla de la reunión (pueden venir cortados): usalos para nombrar a la gente,
+sin inventarles lado ni rol. Para el lado mirá quién dice "su/ustedes" hablando
 del sitio o del negocio del otro — ése vende, es de quien convoca — y quién habla en primera
 persona de la operación de la que se habla — ése compra, es del cliente. Un nombre suelto sin esa
 señal va como no se sabe, y quien se presenta ante los demás suele ser de quien convoca. La etiqueta del hablante viene de una separación por
@@ -1344,7 +1380,10 @@ def cuando(s):
     """Fecha y hora de inicio de una sesión para el modelo, con el día de la semana: sin eso "el
     viernes" no se puede pasar a fecha."""
     t0 = session_start(s.get("id"))
-    return f"{t0:%d/%m/%Y %H:%M} ({DIAS[t0.weekday()]})"
+    out = f"{t0:%d/%m/%Y %H:%M} ({DIAS[t0.weekday()]})"
+    if s.get("participants"):        # F4.4: leídos de la pantalla de la reunión
+        out += "\nPARTICIPANTES EN PANTALLA: " + ", ".join(s["participants"])
+    return out
 
 
 def split_title(text):
@@ -2558,6 +2597,9 @@ class Widget:
         self._ticks = 0
         self._meeting = None          # la reunión abierta que ya se vio (para avisar una vez)
         self.rec_meeting = ""         # nombre de la reunión que se estaba grabando
+        self.rec_people = __import__("collections").Counter()   # nombre -> muestras donde salió
+        self.rec_samples = 0
+        self._sampling = False
         self._tip = self._tip_tag = self._tip_job = None
         self._read_theme()
         self._draw()
@@ -2670,6 +2712,9 @@ class Widget:
         if not self._screen or self._ticks % 10:
             return
         m = meeting_now()
+        if m and self.recording and self._ticks % 120 == 0 and not self._sampling:
+            self._sampling = True             # una muestra de quiénes están cada 60 s (F4.4)
+            threading.Thread(target=self._people, args=(m[0],), daemon=True).start()
         if m and not self._meeting and not self.recording \
                 and time.time() - self._asked > ASK_AGAIN:
             self._asked = time.time()
@@ -2677,6 +2722,23 @@ class Widget:
             if self.tray:
                 self.tray.title = "TakeMyNotes · ¿grabo? · " + (m[1] or "reunión")
         self._meeting = m
+
+    def _people(self, hwnd):
+        """OCR de la ventana de la reunión: los nombres de los mosaicos. La imagen se borra al
+        leerla; queda solo el texto. En un hilo: el OCR tarda ~2 s."""
+        p = os.path.join(NOTAS, f"_people_{os.getpid()}.png")
+        try:
+            grab_png(p, hwnd)
+            self.rec_people.update(set(names_in(ocr_png(p))))
+            self.rec_samples += 1
+        except Exception:
+            log.warning("participantes por OCR", exc_info=True)
+        finally:
+            self._sampling = False
+            try:
+                os.remove(p)
+            except OSError:
+                pass
 
     def _ask_tick(self):
         """Voz de los últimos ASK_WINDOW s: si parece reunión, pregunta (una vez cada ASK_AGAIN)."""
@@ -3309,6 +3371,7 @@ class Widget:
             self.rec_project = active_project()
             m = meeting_now() if self._screen else None
             self.rec_meeting = m[1] if m else ""
+            self.rec_people.clear(); self.rec_samples = 0
             self.label = self.idle = ""; self._draw()
         else:
             self.recording = False; self.idle = ""; self.pause_t0 = 0
@@ -3326,7 +3389,12 @@ class Widget:
 
     def _extra(self):
         """Lo que la lectura de pantalla supo de la reunión: va a la sesión al guardarla."""
-        return {"meeting": self.rec_meeting} if self.rec_meeting else {}
+        out = {"meeting": self.rec_meeting} if self.rec_meeting else {}
+        # un nombre que salió en una sola muestra de muchas suele ser ruido del OCR
+        gente = [n for n, c in self.rec_people.most_common(20) if c >= 2 or self.rec_samples <= 2]
+        if gente:
+            out["participants"] = gente
+        return out
 
     def _finish(self, rec, sid, notes="", idle_stop=False, events=(), project="", extra=None):
         """En un hilo de fondo: el botón de grabar queda libre desde ya, así que se puede arrancar
@@ -5031,6 +5099,23 @@ def selftest():
     w._clear(ASK_MSG); w._asked = 0; w._ticks = 9
     w._screen_tick(); assert w.label == "", "la misma reunión no vuelve a preguntar"
     w._screen, w.recording = False, grabando; globals()["meeting_now"] = real_now
+    # F4.4: los nombres de los mosaicos, sin la interfaz ni el ruido de una sola muestra
+    assert names_in(["Zoom", "Workplace", "Meeting", "Jonathan Renteria Quintos's scree",
+                     "Eric Vazqu", "Mute", "Share Screen", "M Recibidos - jom X Resultados",
+                     "JonathãtVRenteriáVQuintos", "Ana Ruiz (Host)", "YouTube Spotify",
+                     "INSTRUCCIONES VS DECLARACIONEs"]) == [
+        "Jonathan Renteria Quintos", "Eric Vazqu", "Ana Ruiz"]
+    w.rec_people.clear(); w.rec_meeting = "OFICINA"
+    w.rec_people.update(["Eric Vazqu", "Ana Ruiz"]); w.rec_people.update(["Eric Vazqu", "Ruido Raro"])
+    w.rec_people.update(["Eric Vazqu", "Ana Ruiz"]); w.rec_samples = 3
+    assert w._extra() == {"meeting": "OFICINA", "participants": ["Eric Vazqu", "Ana Ruiz"]}
+    w.rec_people.clear(); w.rec_meeting = ""; assert w._extra() == {}
+    assert "PARTICIPANTES EN PANTALLA: Eric Vazqu, Ana Ruiz" in cuando(
+        {"id": "20260930_101500", "participants": ["Eric Vazqu", "Ana Ruiz"]})
+    p_ = os.path.join(NOTAS, "ventana.png")           # captura de una sola ventana
+    grab_png(p_, ctypes.windll.user32.GetDesktopWindow())
+    from PIL import Image as _I
+    assert _I.open(p_).size[0] > 100; os.remove(p_)
     # 9b: «¿grabo?» con contadores falsos (bloques con voz del monitor)
     assert not meeting_hint(0, 30), "voz solo en la PC (un video) no avisa"
     assert meeting_hint(20, 0) and not meeting_hint(19, 0)
