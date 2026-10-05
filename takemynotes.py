@@ -3017,8 +3017,8 @@ class Widget:
         warn = [m for m, silent in
                 (("micrófono desactivado" if rec.mic_off else "micrófono mudo", mic_silent),
                  ("audio de la PC mudo", loop_silent)) if silent]
-        if rec.errors:
-            warn.append("error de captura de audio")
+        if rec.lost:                      # un canal sin dispositivo hasta el final; si se
+            warn.append("se perdió el dispositivo de audio")   # recuperó, lo dice switches()
         if rec.switches():
             warn.append(f"cambió el audio a mitad ({rec.switches()})")
         if idle_stop:
@@ -4412,7 +4412,8 @@ def selftest():
     hueco = len(x) - 9 * BLOCK                         # 2 bloques antes + 7 después
     assert 0.8 * SR < hueco < 1.5 * SR, hueco / SR
     assert not x[2 * BLOCK:2 * BLOCK + hueco].any() and len(rec.errors) == 1
-    assert len(rec.devices) == 2 and not rec.lost and rec.switches() == ""
+    assert len(rec.devices) == 2 and rec.switches() == ""
+    assert not rec.lost, "se recuperó: no avisa «se perdió el dispositivo»"
     x = grabar(True, 10, mute=4)                       # micro cortado en los bloques 4 a 6
     assert len(x) == 10 * BLOCK, "con mute el micro tiene que medir lo mismo"
     assert not x[3 * BLOCK:6 * BLOCK].any() and x[:3 * BLOCK].all() and x[6 * BLOCK:].all()
