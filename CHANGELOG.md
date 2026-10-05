@@ -35,6 +35,11 @@ respaldar la carpeta antes de actualizar.**
 - El acta: un DESCARTADO sin motivo dicho lo dice, y una ACCIÓN es solo lo que alguien dijo que
   va a hacer.
 
+### Corregido
+
+- El audio guardado tenía eco cuando el micrófono del headset captaba lo que sonaba en los
+  audífonos. Con eco alto, el micro se silencia donde suena la PC.
+
 ### Quitado
 
 - «Exportar .md» de la pestaña Info: la minuta se publica sola. En su lugar, «Abrir carpeta».
@@ -52,6 +57,8 @@ Fase 1 del plan del 02/10 (`docs/plan-2026-10-02.md`): grabación y widget.
   ya no deja de grabar: rellena el hueco con silencio y sigue con el que quede.
 - Cortar el micrófono dejaba su audio más corto que el de la PC (los minutos de lo dicho después
   quedaban adelantados). Ahora se graba silencio en ese tramo.
+- El aviso «error de captura de audio» salía aunque el canal se recuperara solo al desconectar
+  los audífonos. Ahora solo avisa si se quedó sin dispositivo hasta el final.
 
 ### Agregado
 
