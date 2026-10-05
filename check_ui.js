@@ -31,10 +31,11 @@ global.pywebview = { api: {
   get_session: async id => ({ id, name: 'Vieja', turns: [], transcript: 'x', paths: {} }),
   is_dark: async () => true, notas_stamp: async () => 0, take_action: async () => '',
   search: async () => [], open_widget: async () => ({ ok: true, msg: 'Widget abierto ✓' }),
+  project_bugs: async p => { docArgs = p; return { ok: true, msg: '2 bug(s) nuevos o actualizados ✓' }; },
   set_project: async (id, p, t) => { projArgs = [id, p, t]; return { ok: true, project: p, tags: [] }; },
   ask: () => new Promise(r => { answer = r; }),
 } };
-let answer, savedArgs, projArgs;                            // resuelve la pregunta en vuelo del chat
+let answer, savedArgs, projArgs, docArgs;                            // resuelve la pregunta en vuelo del chat
 global.setInterval = () => {};
 
 const api = new Function('return (function(){' + js + `
@@ -42,7 +43,7 @@ const api = new Function('return (function(){' + js + `
           confirmYes, closeConfirm, openSettings, setEdge, saveSettings, cancelSettings, getEdge:()=>edge, jsarg, delAudio, itemHtml, poll, showWidget,
           resync, setQuery:q=>query=q, setCur:c=>cur=c, sess:s=>sessions=s, setMe:n=>myName=n,
           setTab:t=>tab=t, getCur:()=>cur, noteMarks, groupOf, ask, renderPane, renderList, fold,
-          saveProject};})()`)();
+          saveProject, projDoc};})()`)();
 
 // 7: la lista agrupa Bandeja › Empresa › Proyecto; plegar oculta; buscando es plana
 api.sess([{ id: 'a', name: 'Suelta', date: '2026-10-01' },
@@ -332,5 +333,10 @@ assert.strictEqual(els['#ta'].value.match(/— \d\d:\d\d —/g).length, 2);
   el('#pco').value = ' ADM '; el('#ppr').value = 'Melaza-1'; el('#ptags').value = 'scada';
   await api.saveProject();
   assert.deepStrictEqual(projArgs, ['b', 'ADM/Melaza-1', 'scada']);
+  // F3: los botones del proyecto llaman al backend con el proyecto de la sesión abierta
+  api.setCur({ id: 'b', project: 'ADM/Melaza-1' });
+  await api.projDoc('project_bugs');
+  assert.strictEqual(docArgs, 'ADM/Melaza-1');
+  assert.match(els['#toast'].textContent, /bug/);
   console.log('check ui ok');
 })();

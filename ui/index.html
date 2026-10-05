@@ -593,6 +593,14 @@ function renderPane(){
       <input id="ptags" class="tags" placeholder="Tags: medidor virtual, scada…" aria-label="Tags"
         value="${esc((s.tags||[]).join(', '))}" onchange="saveProject()">
       <div class="hint">Al cambiarlo, los archivos de la sesión se mueven a notas/Empresa/Proyecto.</div>
+      ${s.project?`<h4>Documentos del proyecto</h4>
+      <div class="actions">
+        <button class="pill ghost sm pdoc" onclick="projDoc('project_summary')">↻ Resumen del proyecto</button>
+        <button class="pill ghost sm pdoc" onclick="projDoc('project_bugs')">🐞 Revisar bugs</button>
+        <button class="pill ghost sm" onclick="openProject()">📂 Abrir</button>
+      </div>
+      <div class="hint">Cada uno gasta 1 request y lee solo las actas nuevas desde la última vez.
+        Quedan en notas/${esc(s.project)}/resumen y /bugs.</div>`:''}
       <h4>Transcripción</h4>
       <div class="path" title="Mostrar en el Explorador" onclick='reveal(${jsarg(P.json)})'
         >${esc(P.json)}</div>
@@ -639,6 +647,18 @@ async function copyText(txt,ok){
 }
 const copyTranscript=()=>copyText(turnsOf(cur).map(x=>(x.who?x.who+': ':'')+x.text).join('\n\n'),
                                   'Transcripción copiada ✓');
+// F3: resumen y bugs del proyecto, a pedido (cada uno es 1 request de la cuota)
+async function projDoc(fn){
+  const bs=[...document.querySelectorAll('.pdoc')];bs.forEach(b=>b.disabled=true);
+  toast(fn==='project_bugs'?'Revisando bugs…':'Actualizando el resumen…');
+  let r;try{r=await pywebview.api[fn](cur.project);}catch(e){r={ok:false,msg:String(e)};}
+  bs.forEach(b=>b.disabled=false);
+  toast((r.ok?'':'⚠ ')+r.msg);
+}
+async function openProject(){
+  const r=await pywebview.api.open_project(cur.project);
+  if(!r.ok)toast('⚠ No se pudo abrir la carpeta del proyecto');
+}
 async function saveProject(){
   const id=cur.id,pj=[$('#pco').value.trim(),$('#ppr').value.trim()].filter(Boolean).join('/');
   const r=await pywebview.api.set_project(id,pj,$('#ptags').value);

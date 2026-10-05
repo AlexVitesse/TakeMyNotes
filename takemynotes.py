@@ -3676,6 +3676,12 @@ class Api:
         drop_from_index(sid)
         return {"ok": True}
 
+    def open_project(self, project):
+        """El resumen del proyecto con el programa de los .md, o la carpeta si todavía no hay."""
+        d = os.path.join(LIB, clean_project(project) or INBOX)
+        md = os.path.join(d, "resumen", "proyecto.md")
+        return self.open_path(md if os.path.exists(md) else d)
+
     def project_summary(self, project):
         """F3.1: notas/<proyecto>/resumen/proyecto.md con las actas nuevas desde la última vez.
         A pedido (botón por proyecto), no solo: cada actualización es 1 request de la cuota."""
