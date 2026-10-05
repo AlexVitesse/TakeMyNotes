@@ -316,6 +316,68 @@ def meeting_now():
     return None
 
 
+# Windows PowerShell 5.1 y no pwsh 7: el 7 no carga los tipos WinRT. Medido: ~2 s por imagen,
+# casi todo el arranque de PowerShell.
+# ponytail: un proceso por imagen. Si molesta, pasar a los paquetes winrt-Windows.Media.Ocr.
+OCR_PS = r"""
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+Add-Type -AssemblyName System.Runtime.WindowsRuntime
+$null = [Windows.Storage.StorageFile, Windows.Storage, ContentType = WindowsRuntime]
+$null = [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType = WindowsRuntime]
+$null = [Windows.Graphics.Imaging.BitmapDecoder, Windows.Graphics, ContentType = WindowsRuntime]
+$null = [Windows.Globalization.Language, Windows.Globalization, ContentType = WindowsRuntime]
+$asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+    $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and
+    $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]
+function Await($op, $type) { $t = $asTask.MakeGenericMethod($type).Invoke($null, @($op)); $t.Wait(); $t.Result }
+$file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync($path)) ([Windows.Storage.StorageFile])
+$stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
+$dec = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
+$bmp = Await ($dec.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+$eng = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage([Windows.Globalization.Language]::new('es-MX'))
+if (-not $eng) { $eng = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages() }
+$res = Await ($eng.RecognizeAsync($bmp)) ([Windows.Media.Ocr.OcrResult])
+$stream.Dispose()
+$res.Lines | ForEach-Object { $_.Text }
+"""
+
+
+def ocr_png(path):
+    """Las líneas de texto de una imagen con el OCR de Windows (Windows.Media.Ocr, es-MX). Local,
+    sin cuota. -> [líneas]; [] si no se pudo."""
+    script = f"$path = '{os.path.abspath(path).replace(chr(39), chr(39) * 2)}'\n" + OCR_PS
+    try:
+        r = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand",
+                            base64.b64encode(script.encode("utf-16-le")).decode()],
+                           capture_output=True, timeout=60, creationflags=0x08000000)
+    except (OSError, subprocess.TimeoutExpired):
+        log.warning("OCR de %s", path, exc_info=True)
+        return []
+    if r.returncode:
+        log.warning("OCR de %s: %s", path, r.stderr.decode("utf-8", "replace")[-300:])
+        return []
+    return [x.strip() for x in r.stdout.decode("utf-8", "replace").splitlines() if x.strip()]
+
+
+def ocr_events(sid):
+    """F4.2: el texto de cada captura de la sesión, en su evento ("ocr"). Corre al terminar de
+    transcribir, en el mismo hilo de fondo: ni traba el widget ni compite con la captura. Solo
+    con «Leer la pantalla de la reunión». -> cuántas leyó."""
+    s = load_session(sid)
+    texts = {e["id"]: " ".join(ocr_png(lib_path(e["file"])))
+             for e in s.get("events") or []
+             if e.get("type") == "capture" and e.get("file") and "ocr" not in e
+             and os.path.exists(lib_path(e["file"]))}
+    if texts:
+        def fn(s):
+            for e in s.get("events") or []:
+                if e["id"] in texts:
+                    e["ocr"] = texts[e["id"]][:4000]
+        _patch(sid, fn)
+    return len(texts)
+
+
 CHECK_BLOCKS = 16         # cada cuántos bloques (~128 ms c/u, ~2 s) se mira si cambió el default
 
 
@@ -784,7 +846,8 @@ def sync_index():
             _drop(c, sid)
             body = "\n".join(x for x in (s.get("transcript"), s.get("notes"),
                                          s.get("summary"), s.get("minuta"),
-                                         s.get("project"), " ".join(s.get("tags") or [])) if x)
+                                         s.get("project"), " ".join(s.get("tags") or []),
+                                         *(e.get("ocr") for e in s.get("events") or [])) if x)
             c.execute("insert into notes(sid, name, body) values(?,?,?)",
                       (sid, s.get("name") or "", body))
             c.execute("insert into stamp values(?,?)", (sid, mt))
@@ -850,6 +913,8 @@ def hit_at(s, q):
     words = re.findall(r"\w+", _fold(q))
     rows = [(g["start"], _fold(g["text"])) for g in s.get("segments") or []] or \
            [(x.get("t"), _fold(x.get("text"))) for x in s.get("turns") or [] if x.get("t") is not None]
+    rows = sorted(rows + [(e["offset"], _fold(e["ocr"])) for e in s.get("events") or []
+                          if e.get("ocr") and e.get("offset") is not None])   # lo que se vio
     for need in (words, words[:1]):
         for t, txt in rows:
             if need and all(w in txt for w in need):
@@ -1594,7 +1659,8 @@ def eventos_txt(s, code):
         dicho = next((g["text"] for g in segs if g["id"] == i), "")[:200]
         cuando_ = f"min {int(off) // 60:02d}:{int(off) % 60:02d}" if off is not None else "min ?"
         out.append(f"{code}/{e['id']} {'captura' if e.get('type') == 'capture' else e.get('type')}"
-                   f" {cuando_} · lo que se decía: {dicho or '(nada)'}")
+                   f" {cuando_} · lo que se decía: {dicho or '(nada)'}"
+                   + (f" · en pantalla: {e['ocr'][:300]}" if e.get("ocr") else ""))
     return "\n".join(out) or "(ninguno)"
 
 
@@ -1731,6 +1797,11 @@ def _do_transcription(sid):
         except OSError:               # otra corrida concurrente pudo borrarlo ya
             pass
     if alive:
+        if st.get("screen_read"):
+            try:
+                ocr_events(sid)
+            except Exception:
+                log.exception("OCR de las capturas de %s", sid)
         auto_summary(sid)
         republish(sid)                # haya salido o no el acta: la fuente es la transcripción
 
@@ -1926,8 +1997,10 @@ def publish(sid):
                 e["file"] = os.path.relpath(dst, LIB).replace("\\", "/")
         if caps:
             with open(os.path.join(media, "capturas.json"), "w", encoding="utf-8") as f:
-                json.dump([{"file": os.path.basename(e["file"]), "session_id": code,
-                            "event_id": e["id"]} for e in caps], f, ensure_ascii=False, indent=1)
+                json.dump([dict({"file": os.path.basename(e["file"]), "session_id": code,
+                                 "event_id": e["id"]},
+                                **({"description": e["ocr"][:300]} if e.get("ocr") else {}))
+                           for e in caps], f, ensure_ascii=False, indent=1)
         if old.get("dir") and old["dir"] != rel:          # se movió de proyecto
             om = _source_paths(old["dir"], old["code"], "")[2]
             for p in (os.path.join(om, "capturas.json"), om):
@@ -4455,6 +4528,25 @@ def selftest():
     assert api.search("zanahorias")[0]["at"] == 90
     assert hit_at(load_session("20261003_090000"), "zanahorias ventas") == 90, "cae a la primera"
     assert hit_at({"turns": [{"t": 12.0, "who": "Yo", "text": "Reunión"}]}, "reunion") == 12.0
+    # F4.2: el texto de las capturas se busca y lleva al minuto de la captura
+    from PIL import Image, ImageDraw, ImageFont
+    im = Image.new("RGB", (900, 220), "white")
+    ImageDraw.Draw(im).text((30, 70), "Buscar por SKU 4711", fill="black",
+                            font=ImageFont.truetype("arial.ttf", 64))
+    im.save(os.path.join(NOTAS, "ocr_shot01.png"))
+    assert any("SKU" in x for x in ocr_png(os.path.join(NOTAS, "ocr_shot01.png"))), "OCR de Windows"
+    _patch("20261003_090000", events=[{"id": "E001", "type": "capture", "offset": 42.0,
+                                       "file": ".app/ocr_shot01.png"}])
+    assert ocr_events("20261003_090000") == 1 and ocr_events("20261003_090000") == 0
+    s_ = load_session("20261003_090000")
+    assert "SKU" in s_["events"][0]["ocr"], s_["events"]
+    assert api.search("sku")[0]["at"] == 42.0, "lo que solo se vio en pantalla lleva a la captura"
+    assert "en pantalla: Buscar por SKU" in eventos_txt(s_, "S001")
+    publish("20261003_090000")
+    lib_ = load_session("20261003_090000")["lib"]
+    caps_ = load_json(os.path.join(LIB, lib_["dir"], "media", lib_["code"], "capturas.json"))
+    assert "SKU" in caps_[0]["description"], caps_
+    assert ocr_png(os.path.join(NOTAS, "no-existe.png")) == []
     api.delete_session("20261003_090000")
 
     api.delete_session("s1")                                       # borra JSON + fila del índice
