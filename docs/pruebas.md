@@ -63,3 +63,21 @@ Lo que depende de layout, de hardware o de servicios reales:
   desinstalar y comprobar que `notas\` sigue.
 - **Calidad del acta y de la minuta**: con 3 reuniones reales (una corta, una con eco, una larga),
   comparando contra las actas anteriores. Ningún test automático dice si el acta es buena.
+
+## Lectura de pantalla: prueba de concepto (F4.0)
+
+Script: `tools\poc_pantalla.ps1`. Con una reunión abierta, lista lo que cada app de reuniones expone
+por UI Automation (lo mismo que lee un lector de pantalla) en varias muestras cada 0,5 s; lo que
+cambia entre muestras es el candidato a «quién habla». Escribe `poc-pantalla.txt`.
+
+| App | Participantes (UIA) | Quién habla (UIA) | OCR de la ventana | Subtítulos en vivo |
+|---|---|---|---|---|
+| Zoom (05/10, panel cerrado) | **No**: 4 paneles sin nombres («Video content», «Meeting tools»…) | **No** | **Sí**: lee los nombres de los mosaicos («Eric Vazqu», «… 's screen») en ~2 s por imagen | Sin medir |
+| Teams | Sin medir | Sin medir | Sin medir | Sin medir |
+| Meet | Sin medir | Sin medir | Sin medir | Sin medir |
+
+OCR de Windows (`Windows.Media.Ocr`) disponible en esta PC: es-MX, es-ES, en-US. Desde Python va
+por Windows PowerShell 5.1 (`ocr_png`), ~2 s por imagen contando el arranque.
+
+Con Zoom en «no», F4.3 (quién habla) no aplica a Zoom; los participantes salen solo por OCR (F4.4).
+F4.3 y F4.5 quedan esperando la medición en Teams y Meet.
