@@ -272,6 +272,50 @@ def grab_png(path):
             u.SetThreadDpiAwarenessContext(old)
 
 
+# ---------- lectura de pantalla (fase 4; opcional, «Leer la pantalla de la reunión») ----------
+# Títulos de las ventanas de reunión. Zoom y Meet medidos; Teams es la mejor apuesta hasta la
+# prueba de concepto (tools/poc_pantalla.ps1).
+# ponytail: por título. Una app que cambie su título deja de detectarse; agregar su patrón acá.
+MEETING_TITLES = (
+    re.compile(r"^(?:Zoom Meeting|Reunión de Zoom)(?: - (?P<n>.+))?$"),
+    re.compile(r"^Meet - (?P<n>.+?)(?: - [^-]+)?$"),          # pestaña de Meet en el navegador
+    re.compile(r"^(?P<n>.+?) \| (?:Reunión|Meeting|Llamada|Call)\b.*Microsoft Teams"),
+)
+
+
+def meeting_name(title):
+    """Título de una ventana -> nombre de la reunión ('' si no lo dice), o None si no es una."""
+    for rx in MEETING_TITLES:
+        m = rx.match(title or "")
+        if m:
+            return clean_name(m.group("n") or "")
+    return None
+
+
+def window_titles():
+    """[(hwnd, título)] de las ventanas visibles. Solo títulos: no hace falta UIA para esto."""
+    u, out = ctypes.windll.user32, []
+
+    def cb(hwnd, _):
+        n = u.GetWindowTextLengthW(hwnd)
+        if n and u.IsWindowVisible(hwnd):
+            b = ctypes.create_unicode_buffer(n + 1)
+            u.GetWindowTextW(hwnd, b, n + 1)
+            out.append((hwnd, b.value))
+        return True
+    u.EnumWindows(ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM)(cb), 0)
+    return out
+
+
+def meeting_now():
+    """(hwnd, nombre) de la reunión abierta (Zoom, Meet, Teams), o None."""
+    for hwnd, t in window_titles():
+        n = meeting_name(t)
+        if n is not None:
+            return hwnd, n
+    return None
+
+
 CHECK_BLOCKS = 16         # cada cuántos bloques (~128 ms c/u, ~2 s) se mira si cambió el default
 
 
@@ -474,7 +518,7 @@ def load_settings():
     # keep_audio arranca en True: el audio es la única forma de auditar si la separación de
     # hablantes acertó, y se borra por sesión desde la pestaña Info de la ventana.
     d = {"keep_audio": True, "label_speakers": True, "theme": "auto", "edge": "top",
-         "ask_record": True, "key": "",
+         "ask_record": True, "screen_read": False, "key": "",
          "gemini_key": "", "chat_model": "", "name": ""}
     raw = {}
     if os.path.exists(SETTINGS_PATH):
@@ -1747,8 +1791,8 @@ def store_summary(sid, text):
     title, text = split_title(text)
     temas, text = split_temas(text)
     def fn(s):
-        if title and not s.get("name"):
-            s["name"] = title
+        if not s.get("name"):         # el de la ventana de la reunión, si el acta no trajo
+            s["name"] = title or s.get("meeting") or ""
     return _patch(sid, fn, summary=text, temas=temas or None, stage=None, sum_error=None,
                   done=None)
 
@@ -2437,6 +2481,10 @@ class Widget:
         self._ask_on = True           # «Avisarme si detecto una reunión sin grabar»
         self._hist = __import__("collections").deque()   # (t, voz micro, voz PC) del monitor
         self._asked = 0               # cuándo se preguntó «¿grabo?» por última vez
+        self._screen = False          # «Leer la pantalla de la reunión» (settings.json)
+        self._ticks = 0
+        self._meeting = None          # la reunión abierta que ya se vio (para avisar una vez)
+        self.rec_meeting = ""         # nombre de la reunión que se estaba grabando
         self._tip = self._tip_tag = self._tip_job = None
         self._read_theme()
         self._draw()
@@ -2541,6 +2589,21 @@ class Widget:
         elif not on and self.mon:
             self.mon.stop_evt.set()       # sin join: no trabar el clic de grabar
             self.mon = None
+
+    def _screen_tick(self):
+        """Cada 5 s, con la opción de leer la pantalla: si se abrió una reunión y no se está
+        grabando, el «¿grabo?» sale apenas empieza, sin esperar 20 s de voz (F4.1)."""
+        self._ticks += 1
+        if not self._screen or self._ticks % 10:
+            return
+        m = meeting_now()
+        if m and not self._meeting and not self.recording \
+                and time.time() - self._asked > ASK_AGAIN:
+            self._asked = time.time()
+            self._flash(ASK_MSG, 8000)
+            if self.tray:
+                self.tray.title = "TakeMyNotes · ¿grabo? · " + (m[1] or "reunión")
+        self._meeting = m
 
     def _ask_tick(self):
         """Voz de los últimos ASK_WINDOW s: si parece reunión, pregunta (una vez cada ASK_AGAIN)."""
@@ -2651,6 +2714,7 @@ class Widget:
         st = load_settings()
         self._pal = DARK if dark_mode(st.get("theme", "auto")) else LIGHT
         self._ask_on = st.get("ask_record", True)
+        self._screen = bool(st.get("screen_read"))
         if st.get("active_project", "") != self._active:
             self._active = st.get("active_project", "")
             if getattr(self, "tray", None):
@@ -2756,7 +2820,7 @@ class Widget:
             rec, sid, self.rec = self.rec, self.rec_id, None
             self.recording = False
             self._save_session(rec, sid, self._take_notes(), events=self.events,
-                               project=self.rec_project)   # síncrono
+                               project=self.rec_project, extra=self._extra())   # síncrono
         if self.jobs:
             from tkinter import messagebox
             if not messagebox.askyesno("TakeMyNotes", f"Faltan {self.jobs} transcripción(es) por "
@@ -3170,6 +3234,8 @@ class Widget:
             self.recording = True; self.t0 = time.time(); self.pause_t0 = 0; self._ndev = 0
             self.events = []
             self.rec_project = active_project()
+            m = meeting_now() if self._screen else None
+            self.rec_meeting = m[1] if m else ""
             self.label = self.idle = ""; self._draw()
         else:
             self.recording = False; self.idle = ""; self.pause_t0 = 0
@@ -3182,21 +3248,26 @@ class Widget:
             # los eventos viajan como argumento, igual que las notas: toggle vacía self.events
             # al arrancar la siguiente, y leerlo desde el hilo de _finish sería una carrera
             threading.Thread(target=self._finish, args=(rec, sid, notes, idle_stop, self.events,
-                                                        self.rec_project),
+                                                        self.rec_project, self._extra()),
                              daemon=True).start()
 
-    def _finish(self, rec, sid, notes="", idle_stop=False, events=(), project=""):
+    def _extra(self):
+        """Lo que la lectura de pantalla supo de la reunión: va a la sesión al guardarla."""
+        return {"meeting": self.rec_meeting} if self.rec_meeting else {}
+
+    def _finish(self, rec, sid, notes="", idle_stop=False, events=(), project="", extra=None):
         """En un hilo de fondo: el botón de grabar queda libre desde ya, así que se puede arrancar
         la reunión siguiente mientras esta se transcribe (do_transcription las hace de a una)."""
         try:
-            self._save_session(rec, sid, notes, idle_stop, events, project)
+            self._save_session(rec, sid, notes, idle_stop, events, project, extra)
             # en la Bandeja: la ventana la abre con el selector de proyecto en foco
             launch_window("" if project else f"classify:{sid}")
             do_transcription(sid)
         finally:
             self.jobs -= 1                    # el tick de _loop lo repinta
 
-    def _save_session(self, rec, sid, notes="", idle_stop=False, events=(), project=""):
+    def _save_session(self, rec, sid, notes="", idle_stop=False, events=(), project="",
+                      extra=None):
         rec.finish()
         mic_silent = canal_mudo(rec.mic_voice, rec.mic_blocks)
         loop_silent = canal_mudo(rec.loop_voice, rec.loop_blocks)
@@ -3219,7 +3290,7 @@ class Widget:
                        "transcript": "", "notes": notes, "summary": "", "chat": [],
                        "events": list(events), "project": project,
                        "warn": ", ".join(warn),
-                       "mic_silent": mic_silent, "loop_silent": loop_silent})
+                       "mic_silent": mic_silent, "loop_silent": loop_silent, **(extra or {})})
 
     def _dev_change(self):
         """Grabar siguió al audio nuevo (punto 0 del plan del 02/10): que se vea."""
@@ -3243,6 +3314,7 @@ class Widget:
         self._monitor(self._ask_on and not self.recording)
         if self.mon:
             self._ask_tick()
+        self._screen_tick()
         if self._hot:                 # el atajo global, atendido acá: Tk solo desde su hilo
             self._hot = False
             self.toggle()
@@ -3308,6 +3380,7 @@ class Api:
                 "edge": st.get("edge", "top"),
                 "startup": os.path.exists(startup_lnk()),
                 "ask_record": st.get("ask_record", True),
+                "screen_read": st.get("screen_read", False),
                 "name": st.get("name", ""), "key_set": bool(st.get("key")),
                 "gemini_set": bool(st.get("gemini_key")),
                 "chat_model": st.get("chat_model", ""),
@@ -3315,8 +3388,10 @@ class Api:
 
     def save_settings(self, keep_audio, label_speakers, key, theme="auto", name=None,
                       gemini_key=None, chat_model=None, edge=None, startup=None,
-                      ask_record=None):
+                      ask_record=None, screen_read=None):
         st = load_settings()
+        if screen_read is not None:
+            st["screen_read"] = bool(screen_read)
         if ask_record is not None:
             st["ask_record"] = bool(ask_record)
         if startup is not None and bool(startup) != os.path.exists(startup_lnk()):
@@ -4583,6 +4658,10 @@ def selftest():
     store_summary("20260920_100000", "TÍTULO: Junta 4\n\nDECIDIDO\n- y\nTEMAS: sensores LoRa")
     s_ = load_session("20260920_100000")
     assert s_["temas"] == ["sensores LoRa"] and "TEMAS" not in s_["summary"]
+    store_session({"id": "20260921_100000", "status": "done", "meeting": "OFICINA EAVG"})
+    store_summary("20260921_100000", "DECIDIDO\n- z")           # F4.1: sin TÍTULO, el de la ventana
+    assert load_session("20260921_100000")["name"] == "OFICINA EAVG"
+    api.delete_session("20260921_100000")
     assert antecedentes(s_) == ["S001 (01/08)"], antecedentes(s_)
     api._chat = lambda: fake_chat("# Minuta · Junta 4\nSesión: S004 · Fecha: 20/09/2026\n## Objetivo")
     m_ = api.minuta("20260920_100000")["minuta"].splitlines()
@@ -4842,6 +4921,24 @@ def selftest():
     w._tray_ask = "rec"; w._loop()                 # punto 2: la bandeja llega a toggle()
     assert w._tray_ask is None and toggles == [1, 1]
     del w.toggle
+    # F4.1: la reunión por el título de la ventana, y el «¿grabo?» apenas se abre
+    assert meeting_name("Zoom Meeting - l) OFICINA EAVG") == "l) OFICINA EAVG"
+    assert meeting_name("Zoom Meeting") == "" and meeting_name("Reunión de Zoom") == ""
+    assert meeting_name("Meet - abc-defg-hij - Google Chrome") == "abc-defg-hij"
+    assert meeting_name("Sync semanal | Reunión | Microsoft Teams") == "Sync semanal"
+    assert meeting_name("Chat | Microsoft Teams") is None
+    assert meeting_name("3 líneas vs 30 - YouTube - Google Chrome") is None
+    assert isinstance(window_titles(), list)
+    real_now = globals()["meeting_now"]
+    globals()["meeting_now"] = lambda: (1, "OFICINA")
+    grabando = w.recording
+    w.recording = True; w._screen, w._ticks, w._meeting, w._asked, w.label = True, 9, None, 0, ""
+    w._screen_tick(); assert w.label == "", "grabando no pregunta"
+    w.recording, w._ticks, w._meeting = False, 9, None
+    w._screen_tick(); assert w.label == ASK_MSG and w._meeting == (1, "OFICINA")
+    w._clear(ASK_MSG); w._asked = 0; w._ticks = 9
+    w._screen_tick(); assert w.label == "", "la misma reunión no vuelve a preguntar"
+    w._screen, w.recording = False, grabando; globals()["meeting_now"] = real_now
     # 9b: «¿grabo?» con contadores falsos (bloques con voz del monitor)
     assert not meeting_hint(0, 30), "voz solo en la PC (un video) no avisa"
     assert meeting_hint(20, 0) and not meeting_hint(19, 0)
