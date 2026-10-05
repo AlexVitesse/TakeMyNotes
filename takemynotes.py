@@ -128,7 +128,24 @@ def _open_wav(path):
     return w
 
 
-def wav_chunks(paths, secs=CHUNK_SECS):
+def duck(mic, loop, win=SR // 10):
+    """Silencia el micro, EN SITIO, en cada ventana de 100 ms donde suena la PC, y 200 ms más
+    (el eco llega un poco tarde). Para el .wav de auditoría cuando el micro capta lo que sale por
+    los audífonos (sesión 20261005_150225: eco 79% con un headset con micrófono): mezclar el
+    micro tal cual es oír cada frase dos veces, la segunda unos ms tarde.
+    # ponytail: por energía, no cancelación de eco real. Si hablas encima de otro, esa parte
+    # de tu voz se pierde en el audio (no en la transcripción, que sale de los canales crudos)."""
+    n = min(len(mic), len(loop)) // win
+    if not n:
+        return mic
+    on = np.sqrt(np.mean(np.square(loop[:n * win].reshape(n, win)), axis=1)) > VOICE
+    on[1:] |= on[:-1].copy()
+    on[1:] |= on[:-1].copy()
+    mic[:n * win].reshape(n, win)[on] = 0
+    return mic
+
+
+def wav_chunks(paths, secs=CHUNK_SECS, ducked=False):
     """Los WAV de `paths` en trozos crudos de `secs`, leídos de a uno. Antes se cargaba el canal
     entero en float32 y se duplicaba normalizado: una hora son 230 MB por array, y la reunión de
     1 h 45 llegaba a ~2,5 GB de pico (MemoryError en una máquina de 8 GB con Teams abierto). Un
@@ -143,17 +160,20 @@ def wav_chunks(paths, secs=CHUNK_SECS):
                 parts.append(x)
             if not any(len(x) for x in parts):
                 return
+            if ducked and len(parts) == 2:
+                duck(*parts)
             yield parts[0] if len(parts) == 1 else mix_arrays(*parts)
     finally:
         for w in ws:
             w.close()
 
 
-def write_mix(dst, paths):
-    """El .wav de auditoría, mezclado en streaming: nunca tiene la reunión entera en memoria."""
+def write_mix(dst, paths, ducked=False):
+    """El .wav de auditoría, mezclado en streaming: nunca tiene la reunión entera en memoria.
+    ducked: el micro trae eco de la PC, se silencia donde ella suena (ver duck)."""
     w = _open_wav(dst)
     try:
-        for x in wav_chunks(paths):
+        for x in wav_chunks(paths, ducked=ducked):
             w.writeframes(_to_i16(x))
     finally:
         w.close()
@@ -1423,7 +1443,7 @@ def _do_transcription(sid):
         return log.info("sesión %s ya no está", sid)
     st = load_settings()
     chans = [chan_path(sid, "mic"), chan_path(sid, "loop")]
-    upd, warn = {}, [s.get("warn")]
+    upd, warn, echo = {}, [s.get("warn")], 0.0
     try:
         if not st.get("key"):
             raise RuntimeError("Falta la API key de Groq (Configuración).")
@@ -1495,7 +1515,7 @@ def _do_transcription(sid):
     # crudos sobran, y el .wav de auditoría solo tiene sentido si la sesión sigue existiendo.
     if alive and st.get("keep_audio"):
         try:                          # guardar el .wav nunca puede tumbar una transcripción buena
-            write_mix(os.path.join(NOTAS, f"{sid}.wav"), chans)
+            write_mix(os.path.join(NOTAS, f"{sid}.wav"), chans, ducked=echo > ECHO_DUP)
         except Exception:
             log.exception("guardar el wav de %s", sid)
             _patch(sid, warn=", ".join(x for x in (upd["warn"], "no se pudo guardar el audio") if x))
@@ -3665,6 +3685,13 @@ def selftest():
     assert not switch_chat(ns(models=ns(list=lambda: 1 / 0)))   # sin lista de modelos, no inventa
     logging.disable(logging.NOTSET)
     CHAT = prev
+
+    # eco del headset: el micro se calla donde suena la PC (+200 ms) y queda en sus silencios
+    t_ = np.arange(SR, dtype="float32") / SR
+    pc = np.where(t_ < 0.5, 0.3 * np.sin(2 * np.pi * 440 * t_), 0).astype("float32")
+    mi = (0.5 * pc + np.where(t_ >= 0.8, 0.2, 0)).astype("float32")   # eco + tu voz después
+    duck(mi, pc)
+    assert not mi[:int(0.7 * SR)].any() and mi[int(0.8 * SR):].all(), "eco fuera, voz queda"
 
     a = np.array([0.5, -0.5, 0.5], "float32")
     assert abs(np.abs(cleanup(a)).max() - 0.9) < 1e-4
