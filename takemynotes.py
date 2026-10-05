@@ -1136,7 +1136,8 @@ TRANSCRIPCIÓN. Formato: párrafos y bullets de un solo nivel, con los títulos 
 línea suelta y en mayúsculas. Negrita con **así** sí se ve. Nada de tablas, ni encabezados de
 markdown, ni líneas de guiones: la ventana no las renderiza y salen como texto crudo.
 La PRIMERA línea es "TÍTULO: " y un título de 3 a 6 palabras para la reunión, sin comillas ni
-punto. Después, el acta.
+punto. Después, el acta. La ÚLTIMA línea es "TEMAS: " y de 3 a 6 temas concretos que se trataron,
+separados por coma: sustantivos que alguien buscaría ("sensores LoRa", "reporte diario"), no frases.
 Secciones, en este orden:
 QUIÉNES: una línea por persona con nombre, lado (de quien convoca / del cliente / no se sabe) y
 rol concreto (qué hace, no "participante"). Para el lado mirá quién dice "su/ustedes" hablando
@@ -1245,6 +1246,16 @@ def split_title(text):
     if not m:
         return "", text
     return clean_name(m.group(1).strip(' "*.'), 60), text[m.end():].lstrip()
+
+
+def split_temas(text):
+    """La última línea del acta ("TEMAS: a, b, c"): para buscar antecedentes en el proyecto
+    (F3.3). -> (temas, acta sin esa línea); ([], texto) si no vino."""
+    m = re.search(r"\n\s*\**\s*TEMAS\s*\**\s*:\s*\**(.*?)\s*$", "\n" + (text or ""), re.I)
+    if not m:
+        return [], text
+    temas = [t for t in (x.strip(' "*.') for x in m.group(1).split(",")) if 1 < len(t) < 60][:6]
+    return temas, ("\n" + text)[:m.start()].strip()
 
 
 # Los mismos criterios que md() en la ventana: si difieren, el tilde de una acción se le pone
@@ -1499,6 +1510,35 @@ def _lote(ss, hechas, cabe, extra=lambda s: ""):
     return "\n\n".join(out), sids
 
 
+def antecedentes(s, n=3):
+    """F3.3: sesiones ANTERIORES del mismo proyecto donde ya salieron los temas de esta, por
+    relevancia en el índice. -> ["S003 (15/08)", …]"""
+    proj, temas = s.get("project"), s.get("temas")
+    if not (proj and temas):
+        return []
+    out = []
+    for sid, _ in related_index(temas, {s["id"]}):
+        try:
+            o = load_session(sid)
+        except Exception:
+            continue
+        code = (o.get("lib") or {}).get("code")
+        if o.get("project") == proj and sid < s["id"] and code:
+            out.append(f"{code} ({session_start(sid):%d/%m})")
+    return out[:n]
+
+
+def con_antecedentes(minuta, previas):
+    """Agrega «Antecedentes: …» debajo de la línea «Sesión:» de la minuta (o arriba si no está).
+    Lo pone el código: el modelo no ve las otras sesiones."""
+    if not previas:
+        return minuta
+    linea = "Antecedentes: " + ", ".join(previas)
+    lines = minuta.splitlines()
+    i = next((k + 1 for k, x in enumerate(lines) if x.startswith("Sesión:")), 0)
+    return "\n".join(lines[:i] + [linea] + lines[i:])
+
+
 def eventos_txt(s, code):
     """«S001/E003 captura min 09:10 · lo que se decía: …» por evento: con eso la minuta puede
     citar el momento sin mandarle la imagen al modelo."""
@@ -1705,10 +1745,12 @@ def store_summary(sid, text):
     puso el usuario (o una corrida anterior) no se pisa. Las acciones tildadas eran índices del
     acta vieja: con otra acta no significan nada."""
     title, text = split_title(text)
+    temas, text = split_temas(text)
     def fn(s):
         if title and not s.get("name"):
             s["name"] = title
-    return _patch(sid, fn, summary=text, stage=None, sum_error=None, done=None)
+    return _patch(sid, fn, summary=text, temas=temas or None, stage=None, sum_error=None,
+                  done=None)
 
 
 # ---------- la bóveda: Empresa/Proyecto/{sesiones,media,minutas,resumen,bugs} ----------
@@ -3777,6 +3819,7 @@ class Api:
             log.exception("minuta de %s", sid)
             _patch(sid, stage=None, min_error=humano(e))
             return {"ok": False, "msg": humano(e)}
+        text = con_antecedentes(text, antecedentes(s))
         _patch(sid, minuta=text, stage=None, min_error=None)
         republish(sid)
         return {"ok": True, "minuta": text}
@@ -4525,6 +4568,19 @@ def selftest():
                       "Resuelto\n=== BUG-099 ===\n# inventado") == ["BUG-001"]
     assert "Resuelto" in bugs_de("ADM/Melaza")["BUG-001"] and "BUG-099" not in bugs_de("ADM/Melaza")
     assert apply_bugs("ADM/Melaza", "SIN CAMBIOS") == []
+    # F3.3: el acta trae sus temas y la minuta cita la reunión anterior donde ya salieron
+    assert split_temas("DECIDIDO\n- x\n\nTEMAS: sensores LoRa, reporte diario.") == (
+        ["sensores LoRa", "reporte diario"], "DECIDIDO\n- x")
+    assert split_temas("sin temas") == ([], "sin temas")
+    store_session({"id": "20260920_100000", "name": "Junta 4", "date": "2026-09-20", "status": "done",
+                   "transcript": "x", "project": "ADM/Melaza"})
+    store_summary("20260920_100000", "TÍTULO: Junta 4\n\nDECIDIDO\n- y\nTEMAS: sensores LoRa")
+    s_ = load_session("20260920_100000")
+    assert s_["temas"] == ["sensores LoRa"] and "TEMAS" not in s_["summary"]
+    assert antecedentes(s_) == ["S001 (01/08)"], antecedentes(s_)
+    api._chat = lambda: fake_chat("# Minuta · Junta 4\nSesión: S004 · Fecha: 20/09/2026\n## Objetivo")
+    m_ = api.minuta("20260920_100000")["minuta"].splitlines()
+    assert m_[1:3] == ["Sesión: S004 · Fecha: 20/09/2026", "Antecedentes: S001 (01/08)"], m_
     del api._chat
 
     api.delete_session("s9")
