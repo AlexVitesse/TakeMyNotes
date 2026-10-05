@@ -1377,6 +1377,74 @@ def _minuta(client, s):
                                      f"\n\nACTA:\n{s.get('summary', '')}")
 
 
+PROYECTO_SYS = """Mantenés el documento de conocimiento de un PROYECTO, en español y en markdown (va a
+Obsidian). Recibís el DOCUMENTO ANTERIOR (puede estar vacío) y las ACTAS NUEVAS de sus reuniones,
+cada una con su código de sesión (S001…), fecha y nombre. Devolvé el documento ENTERO actualizado.
+No borres nada del documento anterior salvo que un acta nueva lo contradiga; en ese caso
+corregilo y dejá constancia en el historial. No inventes nada que no esté en las actas ni en el
+documento anterior: lo que no se sabe dice "No se definió". Sin tablas. Formato exacto:
+# <Empresa> · <Proyecto>
+
+## Descripción
+## Alcance
+## Solución propuesta
+## Beneficios
+## Limitaciones
+## Mejoras pedidas
+## Estado actual
+## Decisiones
+- <decisión> (S###)
+## Historial relevante
+- dd/mm/aaaa · S### — <qué pasó en esa reunión que importa para el proyecto>
+Citá siempre la sesión de donde sale cada decisión o hecho, con su código tal cual (S003), y los
+momentos con capturas como S003/E002 si el acta los menciona."""
+
+
+def _estado_path(project):
+    return os.path.join(LIB, project, "resumen", ".estado.json")
+
+
+def _estado(project):
+    """Qué sesiones ya entraron en cada documento del proyecto: {"proyecto": [sid…], "bugs": […]}.
+    Así cada actualización manda solo las actas nuevas (1 request, con poca entrada)."""
+    try:
+        return load_json(_estado_path(project))
+    except Exception:
+        return {}
+
+
+def _guardar_estado(project, est):
+    os.makedirs(os.path.dirname(_estado_path(project)), exist_ok=True)
+    with open(_estado_path(project), "w", encoding="utf-8") as f:
+        json.dump(est, f, ensure_ascii=False)
+
+
+def _actas_de(project):
+    """Sesiones publicadas del proyecto que tienen acta, de la más vieja a la más nueva."""
+    return sorted((s for s in iter_sessions() if (s.get("project") or "") == project
+                   and s.get("summary") and (s.get("lib") or {}).get("code")),
+                  key=lambda s: s["id"])
+
+
+def _lote(ss, hechas, cabe, extra=lambda s: ""):
+    """Las actas que todavía no entraron, de la más vieja en adelante, hasta `cabe` caracteres.
+    Las que no caben quedan para la próxima: el documento se pone al día por tandas en Groq
+    (12k de entrada), y de una sola vez en Gemini. -> (texto, sids)"""
+    out, sids, n = [], [], 0
+    for s in ss:
+        if s["id"] in hechas:
+            continue
+        t0 = session_start(s["id"])
+        bloque = (f"### {s['lib']['code']} · {t0:%d/%m/%Y} · {s.get('name') or 'Sin título'}\n"
+                  f"{s['summary']}{extra(s)}")
+        if sids and n + len(bloque) > cabe:
+            break
+        out.append(bloque[:cabe])
+        sids.append(s["id"])
+        n += len(bloque)
+    return "\n\n".join(out), sids
+
+
 def eventos_txt(s, code):
     """«S001/E003 captura min 09:10 · lo que se decía: …» por evento: con eso la minuta puede
     citar el momento sin mandarle la imagen al modelo."""
@@ -2434,6 +2502,8 @@ class Widget:
     def _show_tip(self):
         tk, p, tag = self.tk, self._pal, self._tip_tag
         self._tip_job = None
+        if not tag:                       # el temporizador sobrevivió a un _set_tip(None)
+            return
         w = self._tip = tk.Toplevel(self.root)
         w.overrideredirect(True)
         w.attributes("-topmost", True)
@@ -3510,6 +3580,40 @@ class Api:
         drop_from_index(sid)
         return {"ok": True}
 
+    def project_summary(self, project):
+        """F3.1: notas/<proyecto>/resumen/proyecto.md con las actas nuevas desde la última vez.
+        A pedido (botón por proyecto), no solo: cada actualización es 1 request de la cuota."""
+        project = clean_project(project)
+        if not project:
+            return {"ok": False, "msg": "La sesión no tiene proyecto (está en la Bandeja)."}
+        md = os.path.join(LIB, project, "resumen", "proyecto.md")
+        prev = open(md, encoding="utf-8").read() if os.path.exists(md) else ""
+        est, ss = _estado(project), _actas_de(project)
+        hechas = set(est.get("proyecto") or [])
+
+        def fn(c):
+            texto, sids = _lote(ss, hechas, getattr(c, "trozo", CHAT_CHARS) - len(prev) - 1500)
+            if not sids:
+                return None, []
+            return chat(c, PROYECTO_SYS, f"PROYECTO: {project}\n\nDOCUMENTO ANTERIOR:\n"
+                                         f"{prev or '(vacío)'}\n\nACTAS NUEVAS:\n{texto}"), sids
+        try:
+            out, sids = con_relevo(fn, self._chat())
+        except Exception as e:
+            log.exception("resumen del proyecto %s", project)
+            return {"ok": False, "msg": humano(e)}
+        if not sids:
+            return {"ok": True, "msg": "El resumen ya está al día.", "path": md}
+        os.makedirs(os.path.dirname(md), exist_ok=True)
+        with open(md, "w", encoding="utf-8") as f:
+            f.write(out.strip() + "\n")
+        est["proyecto"] = sorted(hechas | set(sids))
+        _guardar_estado(project, est)
+        quedan = sum(s["id"] not in est["proyecto"] for s in ss)
+        return {"ok": True, "path": md,
+                "msg": f"Resumen del proyecto con {len(sids)} acta(s) nueva(s) ✓"
+                       + (f" Quedan {quedan}: vuelve a apretarlo." if quedan else "")}
+
     def publish_all(self):
         """Configuración → «Publicar todas las sesiones»: las de antes del árbol van a la
         Bandeja, y de ahí se clasifican."""
@@ -4302,6 +4406,30 @@ def selftest():
     api._chat = lambda: fake_chat(None)                  # falla: se reporta, no se traga
     assert not api.minuta("s9")["ok"] and load_session("s9")["min_error"]
     del api._chat
+    # F3.1: resumen del proyecto, solo con las actas nuevas y citando S###
+    for i, (sid_, acta) in enumerate((("20260801_100000", "DECIDIDO\n- usar sensores LoRa"),
+                                      ("20260815_100000", "DECIDIDO\n- piloto en cámara 3")), 1):
+        store_session({"id": sid_, "name": f"Junta {i}", "date": sid_[:4] + "-08-" + sid_[6:8],
+                       "status": "done", "transcript": "x", "summary": acta, "project": "ADM/Melaza"})
+        publish(sid_)
+    calls = []
+    api._chat = lambda: fake_chat("# ADM · Melaza\n## Decisiones\n- LoRa (S001)", calls)
+    r = api.project_summary("ADM/Melaza")
+    pmd = os.path.join(LIB, "ADM", "Melaza", "resumen", "proyecto.md")
+    assert r["ok"] and open(pmd, encoding="utf-8").read().startswith("# ADM · Melaza"), r
+    pedido = calls[0]["messages"][1]["content"]
+    assert "### S001 · 01/08/2026 · Junta 1" in pedido and "### S002 · 15/08/2026" in pedido
+    assert "DOCUMENTO ANTERIOR:\n(vacío)" in pedido
+    assert api.project_summary("ADM/Melaza")["msg"] == "El resumen ya está al día." and len(calls) == 1
+    store_session({"id": "20260901_100000", "name": "Junta 3", "date": "2026-09-01", "status": "done",
+                   "transcript": "x", "summary": "DECIDIDO\n- ampliar", "project": "ADM/Melaza"})
+    publish("20260901_100000")
+    api.project_summary("ADM/Melaza")                   # la siguiente: el anterior + solo la nueva
+    pedido = calls[1]["messages"][1]["content"]
+    assert "- LoRa (S001)" in pedido and "S003" in pedido and "### S001" not in pedido
+    assert not api.project_summary("")["ok"], "la Bandeja no tiene resumen de proyecto"
+    del api._chat
+
     api.delete_session("s9")
     assert not os.path.exists(mdp), "borrar la sesión se lleva la minuta publicada"
 
