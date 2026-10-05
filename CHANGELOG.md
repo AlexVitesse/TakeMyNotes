@@ -18,7 +18,8 @@ respaldar la carpeta antes de actualizar.**
   (`media/S###/`) y su minuta (`minutas/`). `resumen/` y `bugs/` quedan listas para la fase 3.
 - Proyecto activo en la bandeja de Windows (se elige antes de grabar), y Empresa / Proyecto /
   tags en la pestaña Info. Cambiarlo mueve los archivos.
-- La lista de sesiones se agrupa por Bandeja › Empresa › Proyecto; las empresas se pliegan.
+- La lista de sesiones se agrupa por Empresa › Proyecto, con la Bandeja al final; las empresas
+  se pliegan.
 - Importación: copiar `notas/` (o un proyecto) a otra instalación y las sesiones aparecen al
   abrir la ventana.
 - Las capturas son eventos con su minuto exacto, y la minuta las cita (`S001/E003`) con la
