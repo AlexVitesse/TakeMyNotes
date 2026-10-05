@@ -5,6 +5,22 @@ El detalle y el *por qué* de cada decisión están en los mensajes de commit (`
 
 ## [Unreleased]
 
+## [1.0004] — 2026-10-05
+
+Fase 3 del plan del 02/10: los documentos del proyecto. Llena las carpetas `resumen/` y `bugs/`
+que dejó la fase 2. Todo a pedido, con un botón por proyecto en la pestaña Info: cada uno es 1
+request y lee solo las actas nuevas desde la última vez.
+
+### Agregado
+
+- **Resumen del proyecto** (`resumen/proyecto.md`): la plantilla de Dani (descripción, alcance,
+  solución, beneficios, limitaciones, mejoras, estado, decisiones e historial), citando la sesión
+  de cada cosa (`S003`). Se actualiza sin borrar lo anterior.
+- **Bugs** (`bugs/BUG-###.md`): uno por problema detectado o resuelto, con la sesión y las
+  capturas de evidencia. Sin causa o solución dicha en la reunión: «No se identificó».
+- **Antecedentes en la minuta**: «Antecedentes: S001 (01/08)» cuando los temas de la reunión ya
+  salieron en una anterior del mismo proyecto. El acta trae sus temas en el mismo request.
+
 ## [1.0003] — 2026-10-04
 
 Fase 2 del plan del 02/10: la estructura de carpetas de Dani. **Mueve archivos de `notas/`:

@@ -122,6 +122,22 @@ proyecto cambia el código; un proyecto que se queda sin archivos se borra.
 `import_library` corre al abrir la ventana. Cada fuente publicada cuyo `app_id` no tiene estado
 en `.app/` se recrea desde la fuente. Así funciona copiar `notas/` a otra máquina.
 
+## 5c. Documentos del proyecto — `Api.project_summary`, `Api.project_bugs`, `antecedentes`
+
+A pedido, con los botones de Info (1 request cada uno). `resumen/.estado.json` guarda qué
+sesiones ya entraron en cada documento, así cada pulsación manda solo las actas nuevas (de la
+más vieja en adelante, hasta lo que cabe en un request del modelo que toque; el resto queda para
+la próxima).
+
+- `resumen/proyecto.md`: el modelo recibe el documento anterior y las actas nuevas, y devuelve el
+  documento entero (`PROYECTO_SYS`).
+- `bugs/BUG-###.md`: recibe los bugs existentes y las actas nuevas con sus eventos; devuelve solo
+  lo nuevo (`=== NUEVO ===`) o lo que cambia (`=== BUG-003 ===`). El número lo pone el código
+  (`apply_bugs`).
+- Antecedentes: el acta cierra con `TEMAS: …` (`split_temas` lo guarda en `s["temas"]`). La
+  minuta busca esos temas en las sesiones anteriores del mismo proyecto (`related_index`) y el
+  código agrega «Antecedentes: S001 (01/08)» debajo de «Sesión:».
+
 ## 6. Chat — `ask_text`, `_ask`
 
 Si la transcripción cabe, una llamada. Si no, se pregunta tramo por tramo, se descartan los que
@@ -145,6 +161,7 @@ modelo y buscan con OR.
 | `transcript`, `turns` | Transcripción en texto plano y por turnos con tiempo |
 | `segments`, `asr` | Segmentos de Whisper (`id`, `start`, `end`, `speaker`, `text`) y con qué se transcribió |
 | `events` | Capturas: `id` (E001), `offset` (s grabados, sin pausas), `captured_at`, `file` (relativo a `notas/`) |
+| `temas` | Temas de la reunión que trae el acta (para los antecedentes) |
 | `project`, `tags`, `lib` | `Empresa/Proyecto` ('' = Bandeja), etiquetas, y dónde está publicada (`dir`, `code`, `base`) |
 | `notes` | Notas del usuario |
 | `summary`, `sum_error` | Acta y último error al resumir |

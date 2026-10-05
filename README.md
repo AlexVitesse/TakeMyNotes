@@ -305,8 +305,8 @@ TakeMyNotes/
     │   │                                       #   notas y eventos. Nada generado por IA
     │   ├── media/S001/captura-001.png          # capturas, y capturas.json
     │   ├── minutas/S001_<fecha>_<slug>.md      # minuta, con las capturas que cita
-    │   ├── resumen/    # (vacía por ahora)
-    │   └── bugs/       # (vacía por ahora)
+    │   ├── resumen/proyecto.md   # conocimiento del proyecto (botón en Info)
+    │   └── bugs/BUG-001.md       # un archivo por bug (botón en Info)
     └── .app/           # estado interno de la app (Obsidian no lo muestra)
         ├── <id>.json   # sesión de trabajo: transcript, turns, segments, events, summary, chat…
         ├── <id>.wav    # audio mezclado (si keep_audio)
