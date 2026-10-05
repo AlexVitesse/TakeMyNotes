@@ -408,18 +408,19 @@ function renderList(){
   if(query){h+=`<div class="rel">${V.length} ${V.length===1?'sesión':'sesiones'}</div>`
     +V.map(itemHtml).join('');}
   else{
-    // Bandeja arriba (por fecha), después cada Empresa plegable con sus Proyectos
+    // Empresas arriba, plegables, con sus Proyectos; la Bandeja (por fecha) al final: con
+    // decenas de sesiones sin clasificar, arriba empujaba los proyectos hasta el fondo
     const inbox=V.filter(s=>!s.project),co={};
     for(const s of V)if(s.project){const[c,p='']=s.project.split('/');((co[c]??={})[p]??=[]).push(s);}
-    if(inbox.length||!Object.keys(co).length){
-      h+=`<div class="grp">Bandeja <span class="n">${inbox.length}</span></div>`;let g=null;
-      for(const s of inbox){const k=groupOf(s.date);if(k!==g){g=k;h+=`<div class="rel">${esc(k)}</div>`;}
-        h+=itemHtml(s);}}
     for(const c of Object.keys(co).sort()){
       const ps=co[c],n=Object.values(ps).reduce((a,x)=>a+x.length,0),f=folded.has(c);
       h+=`<div class="grp co" onclick='fold(${jsarg(c)})'>${f?'▸':'▾'} ${esc(c)} <span class="n">${n}</span></div>`;
       if(!f)for(const p of Object.keys(ps).sort())
         h+=(p?`<div class="rel">${esc(p)}</div>`:'')+ps[p].map(itemHtml).join('');}
+    if(inbox.length||!Object.keys(co).length){
+      h+=`<div class="grp">Bandeja <span class="n">${inbox.length}</span></div>`;let g=null;
+      for(const s of inbox){const k=groupOf(s.date);if(k!==g){g=k;h+=`<div class="rel">${esc(k)}</div>`;}
+        h+=itemHtml(s);}}
   }
   if(favOnly&&!V.length)h+='<div class="rel">Sin favoritos todavía</div>';
   if(related&&related.hits.length)      // sugerencias del buscador, siempre marcadas como tales

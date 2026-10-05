@@ -51,8 +51,9 @@ api.sess([{ id: 'a', name: 'Suelta', date: '2026-10-01' },
           { id: 'd', name: 'Interna', project: 'Interno/TakeMyNotes' }]);
 api.renderList();
 let L = els['#list'].innerHTML;
-assert.ok(/Bandeja <span class="n">1<\/span>/.test(L), 'Bandeja arriba con contador');
-assert.ok(L.indexOf('Bandeja') < L.indexOf('ADM') && L.indexOf('ADM') < L.indexOf('Interno'));
+assert.ok(/Bandeja <span class="n">1<\/span>/.test(L), 'Bandeja con contador');
+assert.ok(L.indexOf('ADM') < L.indexOf('Interno') && L.indexOf('Interno') < L.indexOf('Bandeja'),
+  'proyectos arriba, la Bandeja al final');
 assert.ok(L.includes('Melaza-1') && L.includes('Melaza dos') && L.includes('>2</span>'));
 api.fold('ADM');
 L = els['#list'].innerHTML;
