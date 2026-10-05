@@ -5,6 +5,28 @@ El detalle y el *por qué* de cada decisión están en los mensajes de commit (`
 
 ## [Unreleased]
 
+## [1.0005] — 2026-10-05
+
+Fase 4 del plan del 02/10: leer la pantalla de la reunión. Todo detrás de una opción nueva en
+Configuración, **«Leer la pantalla de la reunión», apagada por defecto**, y solo mientras se
+graba.
+
+### Agregado
+
+- **Detecta la reunión** (Zoom, Meet, Teams) por el título de su ventana: el *¿Grabo?* sale
+  apenas se abre, y el nombre de la reunión queda como título si el acta no trae uno.
+- **Capturas que se pueden buscar**: el OCR de Windows (local, sin cuota) lee cada captura al
+  terminar de transcribir. Buscar algo que solo se vio en pantalla encuentra la sesión y lleva
+  al minuto de la captura; la minuta y `capturas.json` lo usan para describirla.
+- **Quiénes estaban**: cada 60 s, OCR de la ventana de la reunión; los nombres que se repiten
+  llegan al acta como «PARTICIPANTES EN PANTALLA».
+- `tools/poc_pantalla.ps1`: la prueba de concepto para medir qué expone cada app.
+
+### Pendiente
+
+- **Quién habla** (F4.3) y **preguntas en vivo** (F4.5) esperan la prueba de concepto en Teams y
+  Meet: en Zoom, la ventana de la reunión no expone ningún nombre por UI Automation.
+
 ## [1.0004] — 2026-10-05
 
 Fase 3 del plan del 02/10: los documentos del proyecto. Llena las carpetas `resumen/` y `bugs/`

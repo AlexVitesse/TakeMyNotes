@@ -11,8 +11,9 @@ Regla: **cada arreglo deja un `assert`**. Sin check no está terminado.
 
 ## `python takemynotes.py --selftest`
 
-Tarda unos 20 s. Trabaja en una carpeta temporal (`NOTAS` y `SETTINGS_PATH` se redirigen), así que
-no toca tus notas. Hace una captura real del escritorio y levanta un servidor de medios en
+Tarda unos 20 s. Trabaja en una carpeta temporal (`LIB`, `NOTAS` y `SETTINGS_PATH` se redirigen),
+así que no toca tus notas. Hace una captura real del escritorio, pasa una imagen por el OCR de
+Windows (necesita el idioma es-MX, que viene instalado) y levanta un servidor de medios en
 loopback. No llama a Groq ni a Gemini: los clientes son falsos (`SimpleNamespace`), y `Groq` y
 `_env_key` se reemplazan durante la prueba de punta a punta.
 
@@ -32,6 +33,10 @@ Qué cubre, por área:
 | Persistencia | DPAPI ida y vuelta; key nunca en claro; `_plain` sin bucle de escritura |
 | Índice | FTS5: AND, prefijo, título, notas, borrado |
 | API de la ventana | lista (con caché y `nosum`), búsqueda, notas, renombrar sesión y hablante, favoritos, reintentos, rutas, servidor de medios con Range y sus rechazos (token, `..`, extensiones) |
+| Grabación (1.0002) | seguir al dispositivo por defecto con un `soundcard` falso; hueco sin dispositivo rellenado con ceros; mute con ceros; bandeja (despacho sin el hilo); «¿grabo?» |
+| Bóveda (1.0003) | migración a `.app/`; publicar, renombrar, mover de proyecto, importar, borrar sin resucitar; fuente inmutable salvo el hablante; minuta con imágenes; proyecto saneado; minuto en la búsqueda |
+| Proyecto (1.0004) | `proyecto.md` con solo las actas nuevas; bugs nuevos, actualizados e inventados; `TEMAS:` y antecedentes en la minuta |
+| Pantalla (1.0005) | `meeting_name` (Zoom, Meet, Teams); el «¿grabo?» al abrirse la reunión; OCR real de una imagen; OCR de capturas → búsqueda con minuto, minuta y `capturas.json`; `names_in`; participantes al acta; captura de una sola ventana |
 | Widget | geometría del notch; clics; arrastre; mute y pausa; niveles en vivo; aviso de canal mudo; tooltips; atajo global (con `toggle` falso); protocolo de cierre; plegado, _peek_, ocupado y fijado; los cuatro bordes; `edge` en `save_settings` |
 
 ## `node check_ui.js`

@@ -6,7 +6,7 @@
 ; Program Files no podría escribirlos.
 
 #define AppName "TakeMyNotes"
-#define AppVersion "1.0004"
+#define AppVersion "1.0005"
 #define AppExe "TakeMyNotes.exe"
 
 [Setup]

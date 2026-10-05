@@ -51,6 +51,9 @@ estorba y abre la ventana grande solo cuando la necesitas. Todo queda en tu disc
 - **¿Grabo?**: si hablas 20 s (o hablan los dos lados de una llamada) sin grabar, el notch te lo pregunta.
 - **Icono en la bandeja**: mostrar u ocultar el widget, grabar, abrir las sesiones y salir.
 - **Portable**: el primer arranque crea los accesos del Escritorio y de Inicio («Iniciar con Windows» en Configuración). **Para actualizarlo, pon el .exe nuevo en la misma carpeta**: las notas viven en el `notas/` de al lado.
+- **Lee la pantalla de la reunión** (opcional, apagado por defecto): detecta Zoom, Meet o Teams y
+  pregunta *¿Grabo?* apenas empieza, toma el nombre de la reunión como título y lee los nombres de
+  los participantes en pantalla para el acta.
 - **Aviso de inactividad**: 5 min sin voz → *¿seguir?*; 2 min más → detiene y transcribe.
 - **Grabar la siguiente** mientras la anterior se transcribe.
 
@@ -75,7 +78,8 @@ estorba y abre la ventana grande solo cuando la necesitas. Todo queda en tu disc
 - **Acta automática**: decidido, propuesto sin respuesta, descartado y por qué, ya entregado,
   preguntas abiertas y hasta 10 acciones **con dueño** (o `sin dueño`, nunca inventado).
 - **Acciones tildables** y vista **Pendientes** con las abiertas de todas las reuniones.
-- **Minuta** formal para enviar a los asistentes, a pedido.
+- **Minuta** en markdown (formato de Dani), a pedido: cita las capturas (`S001/E003`) con la
+  imagen debajo y los **antecedentes** («este tema ya se vio en S003, el 15/08»).
 - **Copiar** acta o minuta; la minuta se guarda sola en `notas/<proyecto>/minutas/`.
 - **Groq** (`openai/gpt-oss-120b`) o **Gemini** (`gemini-3.7-flash`), uno de respaldo del otro.
 - **Chat** por sesión: "¿qué acordamos sobre X?".
@@ -87,7 +91,14 @@ estorba y abre la ventana grande solo cuando la necesitas. Todo queda en tu disc
 - **Buscador de texto completo** (SQLite FTS5): prefijos, sin acentos, fragmento resaltado,
   salta al punto exacto de la transcripción.
 - **Sugerencias por significado**: buscas "engaño", aparece "fraude".
-- **Agrupada por fecha**, con aviso en las sesiones que quedaron sin acta.
+- **Organizada por Empresa › Proyecto**, con la Bandeja (sin clasificar) al final por fecha.
+  El proyecto se elige en la bandeja de Windows antes de grabar o en **Info** después.
+- **Bóveda de Obsidian**: `notas/` se abre tal cual; cada sesión se publica con su fuente
+  original, capturas y minuta. Copiar `notas/` a otra PC las trae.
+- **Documentos del proyecto** a pedido: `resumen/proyecto.md` (el conocimiento del proyecto) y
+  `bugs/BUG-###.md` (un archivo por problema, con su evidencia).
+- **Capturas que se pueden buscar** (con la lectura de pantalla): el texto que se veía entra al
+  buscador, y el resultado lleva al minuto de la captura.
 - **Nombre generado por la IA**, favoritos, renombrar, eliminar, atajos de teclado.
 - **Tema claro / oscuro / auto** y API keys **cifradas con DPAPI**.
 
@@ -259,6 +270,9 @@ antes de grabar una reunión entera.
 | `theme`          | `auto`  | `auto` (sigue a Windows) · `light` · `dark`.                    |
 | `edge`           | `top`   | Borde del widget: `top` · `bottom` · `left` · `right`.          |
 | `name`           | —       | Tu nombre: etiqueta tus turnos y marca tus menciones.           |
+| `ask_record`     | `true`  | Preguntar *¿Grabo?* si hay voz y no se está grabando.           |
+| `screen_read`    | `false` | Leer la pantalla de la reunión (ver Privacidad).                |
+| `active_project` | —       | `Empresa/Proyecto` donde caen las sesiones nuevas ('' = Bandeja).|
 
 La key se cifra con **DPAPI** (`CryptProtectData`, vía `ctypes`): solo la puede descifrar **tu
 cuenta de Windows en esa máquina**. Copiar `settings.json` a otra PC no filtra la key. Un
@@ -279,6 +293,11 @@ de un día para otro— y porque **la cuota gratuita de Gemini es por modelo**: 
 - **El audio queda en `notas/`** por defecto (`keep_audio`), ~2 MB por minuto, y no se limpia solo.
   Si el proyecto vive en **OneDrive** u otra carpeta sincronizada, **cada reunión se sube a la
   nube**. Apaga `keep_audio` en ⚙ o borra el `.wav` desde **Info**.
+- **Leer la pantalla de la reunión** (`screen_read`, apagado por defecto) lee lo que muestran
+  otras apps: los títulos de las ventanas para detectar la reunión, y el **OCR de Windows**
+  (local, sin internet) sobre tus capturas y, cada 60 s mientras grabas, sobre la ventana de la
+  reunión para sacar los nombres. Guarda solo texto: la imagen de esa muestra se borra al
+  leerla. Ese texto sí viaja al modelo con el acta y la minuta.
 - **Grabar sin consentimiento** no es legal en varias jurisdicciones. Avisa.
 
 ## 📂 Estructura
@@ -290,6 +309,7 @@ TakeMyNotes/
 │   ├── index.html      # ventana grande (UI + lógica JS)
 │   └── app.css         # estilos
 ├── check_ui.js         # check de la lógica JS (node check_ui.js)
+├── tools/poc_pantalla.ps1  # prueba de concepto de la lectura de pantalla (ver docs/pruebas.md)
 ├── requirements.txt    # versiones pineadas
 ├── run.bat             # crea .venv, instala y lanza
 ├── build.bat           # empaqueta a dist/TakeMyNotes.exe (y el instalador, si hay Inno Setup)
