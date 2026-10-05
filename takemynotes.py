@@ -1400,6 +1400,60 @@ Citá siempre la sesión de donde sale cada decisión o hecho, con su código ta
 momentos con capturas como S003/E002 si el acta los menciona."""
 
 
+BUGS_SYS = """Llevás el registro de BUGS de un proyecto, en español y en markdown (va a Obsidian). Un
+bug es un problema, falla o error del sistema o de la operación que se mencionó en una reunión.
+Una mejora pedida o una idea NO es un bug. Recibís los BUGS EXISTENTES y las ACTAS NUEVAS (cada una
+con su código de sesión y la lista de sus EVENTOS, capturas con su minuto). Devolvé SOLO los bugs
+nuevos y los existentes que cambian (por ejemplo, porque se resolvieron), cada uno empezando con
+una línea "=== NUEVO ===" o "=== BUG-003 ===" (el código del existente que cambia). Si no hay
+nada, devolvé exactamente SIN CAMBIOS. Nunca inventes causa ni solución: si nadie la dijo,
+"No se identificó". Formato de cada bug:
+# BUG-NNN · <título corto>
+Estado: Abierto | Resuelto
+Detectado en: S### (dd/mm/aaaa)
+Resuelto en: S### (dd/mm/aaaa) | No se identificó
+Evidencia: S###/E### (captura, min mm:ss) | ninguna
+## Descripción
+## Impacto
+## Causa
+## Solución
+En un bug nuevo escribí BUG-NNN tal cual: el número lo pone el sistema."""
+
+
+def bugs_de(project):
+    """{código: texto} de los bugs/BUG-###.md del proyecto."""
+    d = os.path.join(LIB, project, "bugs")
+    return {f[:-3]: open(os.path.join(d, f), encoding="utf-8").read()
+            for f in sorted(os.listdir(d)) if re.fullmatch(r"BUG-\d{3}\.md", f)} \
+        if os.path.isdir(d) else {}
+
+
+def apply_bugs(project, out):
+    """La salida del modelo -> archivos. «=== NUEVO ===» toma el número siguiente; «=== BUG-003
+    ===» reescribe ese, solo si existe (un código inventado no crea nada). -> códigos escritos."""
+    if not out or out.strip().upper().startswith("SIN CAMBIOS"):
+        return []
+    d = os.path.join(LIB, project, "bugs")
+    os.makedirs(d, exist_ok=True)
+    have = bugs_de(project)
+    n = max((int(k[4:]) for k in have), default=0)
+    parts = re.split(r"^=== *(NUEVO|BUG-\d{3}) *===[ \t]*$", out, flags=re.M)
+    escritos = []
+    for tag, body in zip(parts[1::2], parts[2::2]):
+        body = body.strip()
+        if not body:
+            continue
+        if tag == "NUEVO":
+            n += 1
+            tag = f"BUG-{n:03d}"
+        elif tag not in have:
+            continue
+        with open(os.path.join(d, tag + ".md"), "w", encoding="utf-8") as f:
+            f.write(re.sub(r"BUG-NNN", tag, body) + "\n")
+        escritos.append(tag)
+    return escritos
+
+
 def _estado_path(project):
     return os.path.join(LIB, project, "resumen", ".estado.json")
 
@@ -3614,6 +3668,37 @@ class Api:
                 "msg": f"Resumen del proyecto con {len(sids)} acta(s) nueva(s) ✓"
                        + (f" Quedan {quedan}: vuelve a apretarlo." if quedan else "")}
 
+    def project_bugs(self, project):
+        """F3.2: bugs/BUG-###.md del proyecto a partir de las actas nuevas (1 request)."""
+        project = clean_project(project)
+        if not project:
+            return {"ok": False, "msg": "La sesión no tiene proyecto (está en la Bandeja)."}
+        est, ss = _estado(project), _actas_de(project)
+        hechas = set(est.get("bugs") or [])
+        prev = "\n\n".join(t[:800] for t in bugs_de(project).values()) or "(ninguno)"
+
+        def fn(c):
+            texto, sids = _lote(ss, hechas, getattr(c, "trozo", CHAT_CHARS) - len(prev) - 1500,
+                                lambda s: "\nEVENTOS:\n" + eventos_txt(s, s["lib"]["code"]))
+            if not sids:
+                return None, []
+            return chat(c, BUGS_SYS, f"BUGS EXISTENTES:\n{prev}\n\nACTAS NUEVAS:\n{texto}"), sids
+        try:
+            out, sids = con_relevo(fn, self._chat())
+        except Exception as e:
+            log.exception("bugs del proyecto %s", project)
+            return {"ok": False, "msg": humano(e)}
+        if not sids:
+            return {"ok": True, "msg": "Los bugs ya están al día."}
+        escritos = apply_bugs(project, out)
+        est["bugs"] = sorted(hechas | set(sids))
+        _guardar_estado(project, est)
+        quedan = sum(s["id"] not in est["bugs"] for s in ss)
+        return {"ok": True, "bugs": escritos,
+                "msg": (f"{len(escritos)} bug(s) nuevos o actualizados ✓" if escritos
+                        else "Sin bugs nuevos en esas actas ✓")
+                       + (f" Quedan {quedan} actas: vuelve a apretarlo." if quedan else "")}
+
     def publish_all(self):
         """Configuración → «Publicar todas las sesiones»: las de antes del árbol van a la
         Bandeja, y de ahí se clasifican."""
@@ -4428,6 +4513,18 @@ def selftest():
     pedido = calls[1]["messages"][1]["content"]
     assert "- LoRa (S001)" in pedido and "S003" in pedido and "### S001" not in pedido
     assert not api.project_summary("")["ok"], "la Bandeja no tiene resumen de proyecto"
+    # F3.2: bugs nuevos con número propio, el existente se actualiza, uno inventado no se crea
+    api._chat = lambda: fake_chat("=== NUEVO ===\n# BUG-NNN · Sensor sin señal\nEstado: Abierto"
+                                  "\n=== NUEVO ===\n# BUG-NNN · Lectura duplicada", calls)
+    r = api.project_bugs("ADM/Melaza")
+    assert r["bugs"] == ["BUG-001", "BUG-002"], r
+    assert bugs_de("ADM/Melaza")["BUG-001"].startswith("# BUG-001 · Sensor sin señal")
+    assert "EVENTOS:" in calls[-1]["messages"][1]["content"]
+    assert api.project_bugs("ADM/Melaza")["msg"] == "Los bugs ya están al día."
+    assert apply_bugs("ADM/Melaza", "=== BUG-001 ===\n# BUG-001 · Sensor sin señal\nEstado: "
+                      "Resuelto\n=== BUG-099 ===\n# inventado") == ["BUG-001"]
+    assert "Resuelto" in bugs_de("ADM/Melaza")["BUG-001"] and "BUG-099" not in bugs_de("ADM/Melaza")
+    assert apply_bugs("ADM/Melaza", "SIN CAMBIOS") == []
     del api._chat
 
     api.delete_session("s9")
