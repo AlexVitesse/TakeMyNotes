@@ -89,6 +89,49 @@ def res(rel):
 log = logging.getLogger("tmn")
 
 
+# Códigos de Windows que llegan crudos («Error 0x88890004») desde soundcard/COM, en palabras.
+HRESULTS = {
+    0x88890004: "se desconectó o cambió el dispositivo de audio (audífonos, USB, Bluetooth)",
+    0x8889000A: "otra app tiene el dispositivo de audio en modo exclusivo",
+    0x88890008: "el dispositivo de audio no acepta el formato pedido",
+    0x80070005: "Windows negó el acceso: revisa Privacidad > Micrófono",
+    0x80070490: "no hay dispositivo de audio predeterminado (¿nada conectado?)",
+    0x800401F0: "COM sin inicializar en este hilo (falla interna, ver com_mta)",
+    0x100000001: "soundcard encontró COM ya inicializado al importarse (falla interna)",
+}
+
+
+def causa(e):
+    """La causa probable de una excepción, en palabras, o '' si no se sabe. La pone el log
+    debajo de cada traceback: «Error 0x88890004» solo se entiende sabiéndolo de memoria."""
+    if e is None:
+        return ""
+    m = re.search(r"0x([0-9a-fA-F]{8,9})", str(e))
+    if m and int(m.group(1), 16) in HRESULTS:
+        return HRESULTS[int(m.group(1), 16)]
+    win, no = getattr(e, "winerror", None), getattr(e, "errno", None)
+    if win in (32, 33) or (isinstance(e, PermissionError) and win == 5):
+        return "el archivo lo tiene abierto otro proceso (la otra ventana de la app, OneDrive o un antivirus)"
+    if win == 112 or no == 28:
+        return "disco lleno"
+    if isinstance(e, FileNotFoundError) and len(str(getattr(e, "filename", "") or "")) > 240:
+        return "ruta de más de 260 caracteres: nombre de carpeta demasiado largo"
+    if isinstance(e, (TimeoutError, ConnectionError, socket.gaierror)):
+        return "sin red o el servicio no contesta"
+    if getattr(e, "status_code", None) or e.__class__.__name__ in ("APIConnectionError",
+                                                                   "APITimeoutError"):
+        return humano(e)
+    return ""
+
+
+class _Formato(logging.Formatter):
+    """Como el de siempre, más una línea «Causa probable: …» debajo del traceback."""
+    def formatException(self, ei):
+        txt = super().formatException(ei)
+        c = causa(ei[1])
+        return f"{txt}\nCausa probable: {c}" if c else txt
+
+
 def setup_log(who):
     """Log rotativo en notas/: sin consola (el .exe es --noconsole) es lo único que queda
     para diagnosticar la máquina de otra persona. Un archivo por proceso, porque rotar el
@@ -98,7 +141,7 @@ def setup_log(who):
     os.makedirs(NOTAS, exist_ok=True)
     h = RotatingFileHandler(os.path.join(NOTAS, f"takemynotes-{who}.log"), maxBytes=1_000_000,
                             backupCount=3, encoding="utf-8")
-    h.setFormatter(logging.Formatter("%(asctime)s pid%(process)d %(levelname)s %(message)s"))
+    h.setFormatter(_Formato("%(asctime)s pid%(process)d %(levelname)s %(message)s"))
     logging.basicConfig(level=logging.INFO, handlers=[h])
 
 
@@ -525,7 +568,9 @@ class Recorder:
                     if not lost:
                         lost = self.lost[is_mic] = time.time()
                         self.errors.append(str(e))   # el str: el traceback retiene el frame
-                        log.exception("captura de audio: %s", path)
+                        log.exception("captura de audio (%s, %s); reintento cada 1 s",
+                                      "micro" if is_mic else "PC",
+                                      os.path.basename(path) if path else "monitor del ¿grabo?")
                     self.stop_evt.wait(1)             # sin dispositivo: probar cada segundo
             if lost:
                 gap()
@@ -4114,6 +4159,19 @@ def window_main():
 
 
 def selftest():
+    # diagnóstico: la causa de un error en palabras, debajo del traceback
+    assert "desconectó" in causa(RuntimeError("Error 0x88890004"))
+    assert "Privacidad" in causa(RuntimeError("Error 0x80070005"))
+    e_ = PermissionError(13, "x"); e_.winerror = 32
+    assert "otro proceso" in causa(e_)
+    e_ = OSError(28, "No space left on device")
+    assert causa(e_) == "disco lleno" and causa(ValueError("raro")) == "" and causa(None) == ""
+    assert "260" in causa(FileNotFoundError(2, "x", "C:\\" + "a" * 250))
+    try:
+        raise RuntimeError("Error 0x88890004")
+    except RuntimeError:
+        rec_ = logging.LogRecord("tmn", logging.ERROR, "", 0, "captura", None, sys.exc_info())
+    assert "Causa probable: se desconectó" in _Formato("%(message)s").format(rec_)
     # relevo de modelo: solo salta a uno que la cuenta ve de verdad, y no da vueltas en círculo
     global CHAT
     ns = __import__("types").SimpleNamespace
