@@ -272,11 +272,20 @@ antes de grabar una reunión entera.
 | `name`           | —       | Tu nombre: etiqueta tus turnos y marca tus menciones.           |
 | `ask_record`     | `true`  | Preguntar *¿Grabo?* si hay voz y no se está grabando.           |
 | `screen_read`    | `false` | Leer la pantalla de la reunión (ver Privacidad).                |
+| `debug`          | `false` | Modo diagnóstico: el log anota cada paso y cuánto tardó.        |
 | `active_project` | —       | `Empresa/Proyecto` donde caen las sesiones nuevas ('' = Bandeja).|
 
 La key se cifra con **DPAPI** (`CryptProtectData`, vía `ctypes`): solo la puede descifrar **tu
 cuenta de Windows en esa máquina**. Copiar `settings.json` a otra PC no filtra la key. Un
 `settings.json` viejo con la key en claro se migra solo al primer arranque.
+
+**Logs** (`notas/.app/takemynotes-widget.log` y `-window.log`, o ⚙ → «Abrir logs»): cada error
+trae su traceback y debajo una línea **«Causa probable: …»** en palabras (dispositivo de audio
+desconectado, micrófono bloqueado por Privacidad, archivo abierto por otro proceso, disco lleno,
+cuota agotada, sin red…). Con el **modo diagnóstico** prendido se anota además cada paso con su
+tiempo: grabar y detener, capturas, cada trozo de Whisper, cada llamada al modelo, publicar, OCR, y
+lo que la ventana tarde más de 0,3 s (lista, búsqueda, abrir una sesión). Sirve para encontrar
+dónde se va el tiempo cuando algo se siente lento; después conviene apagarlo.
 
 `chat_model` existe porque los catálogos cambian sin avisar —Groq retiró `llama-3.3-70b-versatile`
 de un día para otro— y porque **la cuota gratuita de Gemini es por modelo**: agotado

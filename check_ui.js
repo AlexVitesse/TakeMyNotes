@@ -325,8 +325,9 @@ assert.strictEqual(els['#ta'].value.match(/— \d\d:\d\d —/g).length, 2);
   assert.strictEqual(savedArgs[7], 'bottom', 'save_settings recibe el borde (8.º argumento)');
   // «Iniciar con Windows» y «¿grabo?»: los interruptores llegan a save_settings (9.º y 10.º)
   api.openSettings(); await new Promise(r => setTimeout(r, 0));
-  els['#sw4'].onclick(); els['#sw3'].onclick(); els['#sw5'].onclick(); await api.saveSettings();
-  assert.deepStrictEqual(savedArgs.slice(8), [true, false, true], 'startup, ask_record y screen_read');
+  els['#sw4'].onclick(); els['#sw3'].onclick(); els['#sw5'].onclick(); els['#sw6'].onclick(); await api.saveSettings();
+  assert.deepStrictEqual(savedArgs.slice(8), [true, false, true, true],
+                         'startup, ask_record, screen_read y debug');
   assert.ok(els['#sw3'].className.includes('on') && !els['#sw4'].className.includes('on'));
   // el selector de la pestaña Info manda Empresa/Proyecto y los tags
   api.setCur({ id: 'b', project: '' });

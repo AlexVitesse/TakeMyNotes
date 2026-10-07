@@ -132,6 +132,29 @@ class _Formato(logging.Formatter):
         return f"{txt}\nCausa probable: {c}" if c else txt
 
 
+def apply_debug(st):
+    """Modo diagnóstico (Configuración): el log de la app pasa a DEBUG y anota cada paso con
+    cuánto tardó. Apagado, solo lo importante y los errores."""
+    log.setLevel(logging.DEBUG if st.get("debug") else logging.INFO)
+
+
+@contextmanager
+def timed(label, min_s=0.0):
+    """En modo diagnóstico, «label: 3.2 s» al terminar (o «falló a los …»). min_s: solo si tardó
+    más que eso, para lo que corre a cada rato (la lista de la ventana cada 2,5 s)."""
+    if not log.isEnabledFor(logging.DEBUG):
+        yield
+        return
+    t = time.time()
+    try:
+        yield
+    except BaseException:
+        log.debug("%s: falló a los %.1f s", label, time.time() - t)
+        raise
+    if time.time() - t >= min_s:
+        log.debug("%s: %.1f s", label, time.time() - t)
+
+
 def setup_log(who):
     """Log rotativo en notas/: sin consola (el .exe es --noconsole) es lo único que queda
     para diagnosticar la máquina de otra persona. Un archivo por proceso, porque rotar el
@@ -143,6 +166,7 @@ def setup_log(who):
                             backupCount=3, encoding="utf-8")
     h.setFormatter(_Formato("%(asctime)s pid%(process)d %(levelname)s %(message)s"))
     logging.basicConfig(level=logging.INFO, handlers=[h])
+    apply_debug(load_settings())
 
 
 # ---------- audio ----------
@@ -399,9 +423,10 @@ def ocr_png(path):
     sin cuota. -> [líneas]; [] si no se pudo."""
     script = f"$path = '{os.path.abspath(path).replace(chr(39), chr(39) * 2)}'\n" + OCR_PS
     try:
-        r = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand",
-                            base64.b64encode(script.encode("utf-16-le")).decode()],
-                           capture_output=True, timeout=60, creationflags=0x08000000)
+        with timed(f"OCR {os.path.basename(path)}"):
+            r = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand",
+                                base64.b64encode(script.encode("utf-16-le")).decode()],
+                               capture_output=True, timeout=60, creationflags=0x08000000)
     except (OSError, subprocess.TimeoutExpired):
         log.warning("OCR de %s", path, exc_info=True)
         return []
@@ -659,7 +684,7 @@ def load_settings():
     # keep_audio arranca en True: el audio es la única forma de auditar si la separación de
     # hablantes acertó, y se borra por sesión desde la pestaña Info de la ventana.
     d = {"keep_audio": True, "label_speakers": True, "theme": "auto", "edge": "top",
-         "ask_record": True, "screen_read": False, "key": "",
+         "ask_record": True, "screen_read": False, "debug": False, "key": "",
          "gemini_key": "", "chat_model": "", "name": ""}
     raw = {}
     if os.path.exists(SETTINGS_PATH):
@@ -1062,7 +1087,8 @@ def transcribe_channel(client, chunks, label, done=None):
         for raw in chunks:
             if not tramo_mudo(raw):
                 write_mono(tmp, cleanup(raw.copy()))
-                with open(tmp, "rb") as f:
+                with open(tmp, "rb") as f, timed(f"whisper {label or 'mezcla'} desde "
+                                                  f"{base / 60:.0f} min"):
                     r = client.audio.transcriptions.create(
                         file=("c.wav", f.read()), model=WHISPER, language="es",
                         response_format="verbose_json")
@@ -1265,10 +1291,11 @@ def chat(client, system, user, tries=4, out=None, effort=None):
         # y otro modelo podría rechazar un parámetro que no conoce
         extra = {"reasoning_effort": effort} if effort and "gpt-oss" in model else None
         try:
-            r = client.chat.completions.create(model=model, max_completion_tokens=out,
-                temperature=TEMP, extra_body=extra,
-                messages=[{"role": "system", "content": system},
-                          {"role": "user", "content": user}])
+            with timed(f"chat {model} ({len(system) + len(user)} caracteres, intento {i})"):
+                r = client.chat.completions.create(model=model, max_completion_tokens=out,
+                    temperature=TEMP, extra_body=extra,
+                    messages=[{"role": "system", "content": system},
+                              {"role": "user", "content": user}])
             if not r.choices:     # Gemini, cuando bloquea por seguridad: lista vacía
                 raise RuntimeError(f"{model} no devolvió texto")
             c = r.choices[0]
@@ -1786,7 +1813,7 @@ def do_transcription(sid):
     # sí puede solaparse con el widget; lo que ya evitaba eso es el claim a 'pending'."""
     if _TX_LOCK.locked():
         _patch(sid, pid=os.getpid(), stage="En cola…")
-    with _TX_LOCK:
+    with _TX_LOCK, timed(f"transcribir {sid} (con acta y publicación)"):
         _do_transcription(sid)
 
 
@@ -1921,6 +1948,7 @@ def auto_summary(sid):
         s = load_session(sid)
         if s.get("summary") or not (s.get("transcript") or s.get("notes")):
             return set_stage(sid, "")
+        log.debug("acta de %s: %d caracteres de transcripción", sid, len(s.get("transcript") or ""))
         store_summary(sid, summarize_text(chat_client(),
                                           s.get("notes", ""), s.get("transcript", ""),
                                           lambda i, n: set_stage(sid, f"Resumiendo… {i}/{n}"),
@@ -2048,7 +2076,7 @@ def publish(sid):
     mueve los archivos; al cambiar de proyecto cambia el código. Todo bajo el mutex de _patch:
     dos procesos calculando «el máximo S### más uno» a la vez sacarían el mismo código.
     -> la sesión interna actualizada, o None si no hay nada que publicar."""
-    with _patch_lock():
+    with _patch_lock(), timed(f"publicar {sid}"):
         if not os.path.exists(spath(sid)):
             return None
         s = load_session(sid)
@@ -2766,6 +2794,8 @@ class Widget:
             self._flash(ASK_MSG, 8000)
             if self.tray:
                 self.tray.title = "TakeMyNotes · ¿grabo? · " + (m[1] or "reunión")
+        if (m and m[1]) != (self._meeting and self._meeting[1]):
+            log.debug("reunión en pantalla: %r", m[1] if m else None)
         self._meeting = m
 
     def _people(self, hwnd):
@@ -2774,8 +2804,11 @@ class Widget:
         p = os.path.join(NOTAS, f"_people_{os.getpid()}.png")
         try:
             grab_png(p, hwnd)
-            self.rec_people.update(set(names_in(ocr_png(p))))
+            gente = set(names_in(ocr_png(p)))
+            self.rec_people.update(gente)
             self.rec_samples += 1
+            log.debug("participantes en pantalla (muestra %d): %s", self.rec_samples,
+                      ", ".join(sorted(gente)) or "ninguno")
         except Exception:
             log.warning("participantes por OCR", exc_info=True)
         finally:
@@ -2895,6 +2928,7 @@ class Widget:
         self._pal = DARK if dark_mode(st.get("theme", "auto")) else LIGHT
         self._ask_on = st.get("ask_record", True)
         self._screen = bool(st.get("screen_read"))
+        apply_debug(st)
         if st.get("active_project", "") != self._active:
             self._active = st.get("active_project", "")
             if getattr(self, "tray", None):
@@ -3353,8 +3387,10 @@ class Widget:
         n = sum(e["type"] == "capture" for e in self.events) + 1
         name = f"{sid}_shot{n:02d}.png"
         try:
-            grab_png(os.path.join(NOTAS, name))
+            with timed(f"captura {name}"):
+                grab_png(os.path.join(NOTAS, name))
             self._event("capture", file=".app/" + name)   # relativo a LIB, como al publicarse
+            log.debug("captura %s en el segundo %.1f", name, self.events[-1]["offset"])
             msg = f"captura {n} ✓"
         except Exception:
             log.exception("captura de pantalla")
@@ -3417,11 +3453,15 @@ class Widget:
             m = meeting_now() if self._screen else None
             self.rec_meeting = m[1] if m else ""
             self.rec_people.clear(); self.rec_samples = 0
+            log.debug("grabar %s · proyecto %r · reunión %r", self.rec_id,
+                      self.rec_project or "Bandeja", self.rec_meeting)
             self.label = self.idle = ""; self._draw()
         else:
             self.recording = False; self.idle = ""; self.pause_t0 = 0
             rec, sid, self.rec = self.rec, self.rec_id, None
             notes = self._take_notes()        # leer el bloc acá: Tk solo desde su hilo
+            log.debug("detener %s: %.0f s, %d captura(s), %d caracteres de notas", sid,
+                      self._elapsed(), len(self.events), len(notes))
             # jobs se sube ACÁ y no dentro del hilo: entre el start() y la primera línea del
             # hilo el pill diría "listo" durante un tick, justo cuando el usuario mira
             self.jobs += 1
@@ -3567,6 +3607,7 @@ class Api:
                 "startup": os.path.exists(startup_lnk()),
                 "ask_record": st.get("ask_record", True),
                 "screen_read": st.get("screen_read", False),
+                "debug": st.get("debug", False),
                 "name": st.get("name", ""), "key_set": bool(st.get("key")),
                 "gemini_set": bool(st.get("gemini_key")),
                 "chat_model": st.get("chat_model", ""),
@@ -3574,8 +3615,11 @@ class Api:
 
     def save_settings(self, keep_audio, label_speakers, key, theme="auto", name=None,
                       gemini_key=None, chat_model=None, edge=None, startup=None,
-                      ask_record=None, screen_read=None):
+                      ask_record=None, screen_read=None, debug=None):
         st = load_settings()
+        if debug is not None:
+            st["debug"] = bool(debug)
+            apply_debug(st)                   # la ventana: ya mismo; el widget lo relee solo
         if screen_read is not None:
             st["screen_read"] = bool(screen_read)
         if ask_record is not None:
@@ -3664,6 +3708,10 @@ class Api:
         return m
 
     def list_sessions(self):
+        with timed("lista de sesiones", 0.3):
+            return self._list_sessions()
+
+    def _list_sessions(self):
         """Solo relee los JSON cuyo mtime cambió (misma idea que sync_index). Durante una
         transcripción cada _patch cambia el mtime de notas/ y esto parseaba TODOS los JSON
         completos cada 2,5 s: ~4 MB por tick con 40 sesiones, 20 MB con 200. _view se aplica
@@ -3713,7 +3761,12 @@ class Api:
     def search(self, q):
         if not (q or "").strip():
             return self.list_sessions()
-        return self._hits(search_index(q), q)
+        with timed(f"buscar {q!r}", 0.3):
+            return self._hits(search_index(q), q)
+
+    def open_logs(self):
+        """Configuración → «Abrir logs»: la carpeta notas/.app, donde están los .log."""
+        return self.open_path(NOTAS)
 
     def search_related(self, q, seen=()):
         """Sugerencias para cuando uno recuerda la idea pero no la palabra ("engaño" cuando
@@ -3750,6 +3803,10 @@ class Api:
             return 0
 
     def get_session(self, sid):
+        with timed(f"abrir sesión {sid}", 0.3):
+            return self._get_session(sid)
+
+    def _get_session(self, sid):
         return dict(_view(load_session(sid)), paths=self._paths(sid), projects=list_projects())
 
     def set_project(self, sid, project, tags=None):
@@ -4172,6 +4229,25 @@ def selftest():
     except RuntimeError:
         rec_ = logging.LogRecord("tmn", logging.ERROR, "", 0, "captura", None, sys.exc_info())
     assert "Causa probable: se desconectó" in _Formato("%(message)s").format(rec_)
+    # modo diagnóstico: cada paso con su tiempo, solo si está prendido
+    vistos = []
+    h_ = logging.Handler(); h_.emit = lambda r: vistos.append(r.getMessage()); log.addHandler(h_)
+    apply_debug({"debug": False})
+    with timed("paso"):
+        pass
+    assert vistos == [], "apagado no anota"
+    apply_debug({"debug": True})
+    with timed("paso"):
+        pass
+    with timed("rápido", 5):
+        pass
+    try:
+        with timed("roto"):
+            1 / 0
+    except ZeroDivisionError:
+        pass
+    assert vistos[0].startswith("paso: 0.") and len(vistos) == 2 and "roto: falló" in vistos[1]
+    apply_debug({}); log.removeHandler(h_)
     # relevo de modelo: solo salta a uno que la cuenta ve de verdad, y no da vueltas en círculo
     global CHAT
     ns = __import__("types").SimpleNamespace

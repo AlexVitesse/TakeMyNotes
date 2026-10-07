@@ -5,6 +5,14 @@ El detalle y el *por qué* de cada decisión están en los mensajes de commit (`
 
 ## [Unreleased]
 
+### Agregado
+
+- **Logs con la causa**: debajo de cada error, «Causa probable: …» en palabras (los códigos de
+  Windows de audio, archivo en uso, disco lleno, ruta larga, sin red, cuota). El error de captura
+  dice qué canal y si era una grabación o el monitor del «¿Grabo?».
+- **Modo diagnóstico** (⚙, apagado por defecto): el log anota cada paso con su tiempo, y la
+  ventana lo que tarde más de 0,3 s. ⚙ → «Abrir logs».
+
 ## [1.0005] — 2026-10-05
 
 Fase 4 del plan del 02/10: leer la pantalla de la reunión. Todo detrás de una opción nueva en
