@@ -13,6 +13,18 @@ El detalle y el *por qué* de cada decisión están en los mensajes de commit (`
 - **Modo diagnóstico** (⚙, apagado por defecto): el log anota cada paso con su tiempo, y la
   ventana lo que tarde más de 0,3 s. ⚙ → «Abrir logs».
 
+### Corregido
+
+- **El widget se perdía**: «Abrir widget» decía «ya está abierto» sin mostrarlo; ahora lo trae
+  al frente. Se reacomoda solo si cambia la pantalla (resolución, monitor, barra) y reafirma el
+  «siempre encima»; con una app en pantalla completa se apoya en el borde real.
+- **Cerrar el widget transcribiendo**: con la ventana abierta ya no pregunta; la ventana
+  retoma las transcripciones a medias (el reintento automático corre en los dos procesos).
+- **Eco con audífonos**: si el micrófono capta la PC, se conservan tus frases de 6+ palabras.
+- **Participantes por OCR**: se unen los nombres cortados y el acta no lista uno por uno a
+  quien solo salió en pantalla, ni títulos con pinta de nombre.
+- **Acta lenta con Gemini saturado**: con relevo, un reintento y pasa a Groq; tope de 3 min.
+
 ## [1.0005] — 2026-10-05
 
 Fase 4 del plan del 02/10: leer la pantalla de la reunión. Todo detrás de una opción nueva en

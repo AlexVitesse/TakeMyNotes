@@ -79,6 +79,7 @@ LIB = os.path.join(BASE, "notas")
 NOTAS = os.path.join(LIB, ".app")
 SETTINGS_PATH = os.path.join(BASE, "settings.json")
 ACTION = os.path.join(BASE, ".action")     # el widget le pide algo a la ventana (abrir ⚙)
+SHOW_WIDGET = os.path.join(BASE, ".show-widget")   # y la ventana al widget: «mostrate»
 
 
 def res(rel):
@@ -1272,7 +1273,8 @@ def chat_client(st=None):
         # "/openai/v1/chat/completions" a la base_url y Gemini espera "/chat/completions".
         # Importado dentro para que quien no use Gemini no necesite el paquete.
         from openai import OpenAI
-        g = OpenAI(api_key=st["gemini_key"], base_url=GEMINI_URL, max_retries=0)
+        # timeout: sin él, un 503 de «demanda alta» tardó 5 minutos en llegar (08/10)
+        g = OpenAI(api_key=st["gemini_key"], base_url=GEMINI_URL, max_retries=0, timeout=180)
         g.modelo, g.trozo, g.tope = elegido or GEMINI_CHAT, GEMINI_CHARS, GEMINI_OUT
         g.tramo_out = None
         g.relevo = c if st.get("key") else None
@@ -1286,6 +1288,10 @@ def chat(client, system, user, tries=4, out=None, effort=None):
     # chat_client() y tienen que seguir funcionando contra Groq.
     model = getattr(client, "modelo", CHAT)
     out = out or getattr(client, "tope", CHAT_OUT)
+    if getattr(client, "relevo", None):
+        # con un plan B, un reintento y al relevo: 20+40+60 s de esperas más el 503 hacían
+        # 10 minutos sin acta (SENTINEL, 08/10)
+        tries = min(tries, 2)
     for i in range(1, tries + 1):
         # reasoning_effort solo a gpt-oss: el "pensar" sale del mismo balde de tokens por minuto
         # y otro modelo podría rechazar un parámetro que no conoce
@@ -1357,7 +1363,10 @@ Secciones, en este orden:
 QUIÉNES: una línea por persona con nombre, lado (de quien convoca / del cliente / no se sabe) y
 rol concreto (qué hace, no "participante"). Si viene PARTICIPANTES EN PANTALLA, son nombres
 leídos de la pantalla de la reunión (pueden venir cortados): usalos para nombrar a la gente,
-sin inventarles lado ni rol. Para el lado mirá quién dice "su/ustedes" hablando
+sin inventarles lado ni rol. Puede colarse texto de la pantalla que no es una persona («Google
+Docs», «Tablero Principal», «Create Database Objects»): ignoralo. Quien solo sale en pantalla,
+sin hablar ni ser nombrado, no lleva línea propia: van todos juntos en una última línea
+«También conectados: …». Para el lado mirá quién dice "su/ustedes" hablando
 del sitio o del negocio del otro — ése vende, es de quien convoca — y quién habla en primera
 persona de la operación de la que se habla — ése compra, es del cliente. Un nombre suelto sin esa
 señal va como no se sabe, y quien se presenta ante los demás suele ser de quien convoca. La etiqueta del hablante viene de una separación por
@@ -1854,13 +1863,13 @@ def _do_transcription(sid):
             log.info("%s: eco en el micro %.0f%%, aporte propio %.0f%%", sid, echo * 100,
                      aporte * 100)
             if echo > ECHO_DUP and aporte < ECHO_MIN:
-                # el micro no trae nada propio, solo restos del eco que se parecían poco:
-                # se queda el loopback entero y sin etiquetas, que es el audio de verdad.
-                # ponytail: esto tira también lo poco que sí dijiste (medido en la reunión de
-                # prueba: 59 de 7752 palabras, 5 frases entre 197 restos de 1 a 3 palabras).
-                # Si molesta, conservar acá los segmentos del micro con >=6 palabras: recupera
-                # esas frases a cambio de dejar entrar algún fragmento repetido.
-                segs = [(t, "", x, *e) for t, lbl, x, *e in segs if lbl != me]
+                # el micro casi no trae nada propio: se queda el loopback entero y sin
+                # etiquetas, que es el audio de verdad. Del micro sobreviven las frases de 6+
+                # palabras que no son eco: los restos de 1-3 palabras son ruido, pero tirarlas
+                # también se llevaba lo que dijo quien graba (WOW, 08/10: 10% del texto, ~350
+                # palabras). Sin etiqueta: con tanto eco, alguna puede ser eco mal transcrito.
+                segs = [(t, "", x, *e) for t, lbl, x, *e in segs
+                        if lbl != me or len(x.split()) >= 6]
                 warn.append("el micrófono captó el audio de la PC, así que no se pudieron "
                             "separar los hablantes (usá auriculares)")
         upd["segments"], upd["asr"] = seg_dicts(segs), ASR
@@ -1939,6 +1948,32 @@ def retryable_sessions():
         if (_view(s).get("status") == "error" and (s.get("retries") or 0) < AUTO_RETRIES
                 and any(os.path.exists(chan_path(s["id"], w)) for w in ("mic", "loop"))):
             yield s["id"]
+
+
+def auto_retry(owner=None):
+    """Sesiones que fallaron por red, o que quedaron a medias porque se cerró el proceso que las
+    transcribía: se reintentan solas. Corre en el widget y en la ventana, así que cerrar el
+    widget con transcripciones en curso no las deja paradas si la ventana sigue abierta. Los dos
+    reclaman con claim(): el que llega segundo ve la sesión ya 'pending' y no arranca.
+    owner: el widget, que cuenta el trabajo en su pill (jobs)."""
+    while True:
+        time.sleep(AUTO_RETRY)
+        try:
+            sids = list(retryable_sessions())
+            if not sids or not net_up():
+                continue
+            for sid in sids:
+                if claim(sid):
+                    log.info("reintento automático de %s", sid)
+                    if owner:
+                        owner.jobs += 1       # el pill lo cuenta igual que una recién grabada
+                    try:
+                        do_transcription(sid)
+                    finally:
+                        if owner:
+                            owner.jobs -= 1   # el tick de _loop lo repinta
+        except Exception:
+            log.exception("reintento automático")
 
 
 def auto_summary(sid):
@@ -2552,6 +2587,25 @@ def work_area():
     return r.left, r.top, r.right, r.bottom
 
 
+def screen_area():
+    """El área donde va el notch: la de trabajo (sin la barra de tareas), salvo que la app de
+    adelante esté en pantalla completa. Ahí la barra no se ve y el notch quedaba flotando a su
+    altura, tapando el video o la presentación: se apoya en el borde real de la pantalla.
+    # ponytail: solo el monitor principal, igual que work_area()."""
+    u = ctypes.windll.user32
+    sw, sh, h = u.GetSystemMetrics(0), u.GetSystemMetrics(1), u.GetForegroundWindow()
+    if h:
+        cls = ctypes.create_unicode_buffer(64)
+        u.GetClassNameW(h, cls, 64)
+        r = wintypes.RECT()
+        # el escritorio (Progman/WorkerW) también mide la pantalla entera y no es pantalla completa
+        if (cls.value not in ("Progman", "WorkerW", "Shell_TrayWnd", "TkTopLevel")
+                and u.GetWindowRect(h, ctypes.byref(r))
+                and r.left <= 0 and r.top <= 0 and r.right >= sw and r.bottom >= sh):
+            return 0, 0, sw, sh
+    return work_area()
+
+
 WDA_EXCLUDEFROMCAPTURE = 0x11
 
 
@@ -2638,6 +2692,7 @@ class Widget:
         self.c = tk.Canvas(self.root, bg=KEYCOLOR, highlightthickness=0)
         self.c.pack()
         self.edge = None              # borde de la pantalla: lo lee _read_theme de settings.json
+        self._area, self._ticks = None, 0
         self._open = 0.0              # 0 plegado … 1 abierto (fracción, para la animación)
         self._anim = None             # job de after() de la animación en curso
         self._fold_job = None         # job de after() que va a plegar
@@ -2694,7 +2749,7 @@ class Widget:
         self.c.bind("<Motion>", self._motion)
         self.c.bind("<Enter>", lambda e: self._unfold())
         self.c.bind("<Leave>", lambda e: self._set_tip(None))
-        threading.Thread(target=self._auto_retry, daemon=True).start()
+        threading.Thread(target=auto_retry, args=(self,), daemon=True).start()
         threading.Thread(target=self._hotkey, daemon=True).start()
         self.tray = self._tray()
         if self.tray:
@@ -2947,11 +3002,17 @@ class Widget:
         n = self.W + 2 * self.EAR
         return (self.H, n) if self._vertical() else (n, self.H)
 
-    def _place(self):
-        """Al centro del borde elegido, dentro del área de trabajo (sin la barra de tareas)."""
-        (w, h), (l, t, r, b), E = self._size(), work_area(), self.EAR
+    def _place(self, keep=False):
+        """Al centro del borde elegido, dentro del área de trabajo (sin la barra de tareas).
+        keep: se reacomoda sin perder dónde lo dejó el usuario a lo largo del borde."""
+        (w, h), (l, t, r, b), E = self._size(), screen_area(), self.EAR
+        self._area = (l, t, r, b)
         x = {"left": l, "right": r - w}.get(self.edge, (l + r - self.W) // 2 - E)
         y = {"top": t, "bottom": b - h}.get(self.edge, (t + b - self.W) // 2 - E)
+        if keep and self._vertical():
+            y = min(max(self.root.winfo_y(), t - E), b - self.W - E)
+        elif keep:
+            x = min(max(self.root.winfo_x(), l - E), r - self.W - E)
         self.c.config(width=w, height=h)
         self.root.geometry(f"{w}x{h}+{x}+{y}")
 
@@ -3035,7 +3096,9 @@ class Widget:
             self.recording = False
             self._save_session(rec, sid, self._take_notes(), events=self.events,
                                project=self.rec_project, extra=self._extra())   # síncrono
-        if self.jobs:
+        if self.jobs and lock_held(WINDOW_MUTEX):
+            log.info("cierro con %d transcripción(es) a medias: las retoma la ventana", self.jobs)
+        elif self.jobs:
             from tkinter import messagebox
             if not messagebox.askyesno("TakeMyNotes", f"Faltan {self.jobs} transcripción(es) por "
                                        "terminar.\n¿Cerrar igual?\n\nEl audio queda en disco: se "
@@ -3335,7 +3398,7 @@ class Widget:
 
     def _move(self, e):
         """Solo se desliza a lo largo de su borde, sin salirse del área de trabajo."""
-        (l, t, r, b), E = work_area(), self.EAR
+        (l, t, r, b), E = self._area, self.EAR
         if self._vertical():
             x, y = self.root.winfo_x(), min(max(e.y_root - self._dy, t - E), b - self.W - E)
         else:
@@ -3397,28 +3460,6 @@ class Widget:
             msg = "error en la captura"
         self._flash(msg, 2500)
 
-    def _auto_retry(self):
-        """Sesiones que fallaron por red: se reintentan solas cuando la red vuelve. Corre en
-        el widget, que es el proceso que siempre está vivo; el botón Reintentar de la ventana
-        sigue estando para forzarlo (y para cuando se agotaron los AUTO_RETRIES). Los dos
-        reclaman con claim(): el que llega segundo ve la sesión ya 'pending' y no arranca."""
-        while True:
-            time.sleep(AUTO_RETRY)
-            try:
-                sids = list(retryable_sessions())
-                if not sids or not net_up():
-                    continue
-                for sid in sids:
-                    if claim(sid):
-                        log.info("reintento automático de %s", sid)
-                        self.jobs += 1        # el pill lo cuenta igual que una recién grabada
-                        try:
-                            do_transcription(sid)
-                        finally:
-                            self.jobs -= 1    # el tick de _loop lo repinta
-            except Exception:
-                log.exception("reintento automático")
-
     def _pause(self):
         """Pausa la captura: los dos canales dejan de escribir al WAV y el cronómetro se
         congela, así que el silencio de la pausa no entra en el audio ni en la duración.
@@ -3477,6 +3518,8 @@ class Widget:
         out = {"meeting": self.rec_meeting} if self.rec_meeting else {}
         # un nombre que salió en una sola muestra de muchas suele ser ruido del OCR
         gente = [n for n, c in self.rec_people.most_common(20) if c >= 2 or self.rec_samples <= 2]
+        # el OCR corta el final según el ancho del mosaico: «Eric Vaiqu» es «Eric Vaiquez»
+        gente = [n for n in gente if not any(m != n and m.startswith(n) for m in gente)]
         if gente:
             out["participants"] = gente
         return out
@@ -3541,6 +3584,7 @@ class Widget:
         if self.mon:
             self._ask_tick()
         self._screen_tick()
+        self._keep_visible()
         if self._hot:                 # el atajo global, atendido acá: Tk solo desde su hilo
             self._hot = False
             self.toggle()
@@ -3562,6 +3606,25 @@ class Widget:
             self._news = news
             self._peek()
         self.root.after(500, self._loop)
+
+    def _keep_visible(self):
+        """Que no se pierda: la ventana pidió mostrarlo (⤢ «Abrir widget» decía «ya está
+        abierto» y no aparecía), o cambió el área — pantalla completa, otra resolución, un
+        monitor que se fue, la barra que se movió — y quedó afuera o flotando. Cada ~2 s se
+        reafirma además el «siempre encima», que Windows le quita al salir de una app en
+        pantalla completa."""
+        if os.path.exists(SHOW_WIDGET):
+            try:
+                os.remove(SHOW_WIDGET)
+            except OSError:
+                pass
+            return self._show()
+        self._ticks += 1
+        if self._ticks % 4 or not self.root.winfo_viewable():
+            return
+        if screen_area() != self._area:
+            self._place(keep=True)
+        self.root.attributes("-topmost", True)
 
     def run(self):
         self.root.mainloop()
@@ -3590,7 +3653,8 @@ class Api:
         sin esto había que volver a abrir la app a mano. El mutex dice si sigue vivo, así que un
         segundo clic no deja dos pills flotando."""
         if lock_held(WIDGET_MUTEX):
-            return {"ok": True, "msg": "El widget ya está abierto."}
+            open(SHOW_WIDGET, "w").close()    # vivo pero oculto o perdido: que se muestre
+            return {"ok": True, "msg": "Widget al frente ✓"}
         launch()
         return {"ok": True, "msg": "Widget abierto ✓"}
 
@@ -4205,6 +4269,7 @@ def window_main():
         MEDIA_BASE = start_media_server()
     except OSError:           # sin servidor la ventana funciona igual, sin audio ni capturas
         log.exception("no se pudo abrir el servidor de medios")
+    threading.Thread(target=auto_retry, daemon=True).start()   # lo que el widget dejó a medias
     import webview
     w, ht, mn = window_size()
     webview.create_window("TakeMyNotes", res("ui/index.html"), js_api=Api(),
@@ -5243,6 +5308,8 @@ def selftest():
     w.rec_people.update(["Eric Vazqu", "Ana Ruiz"]); w.rec_people.update(["Eric Vazqu", "Ruido Raro"])
     w.rec_people.update(["Eric Vazqu", "Ana Ruiz"]); w.rec_samples = 3
     assert w._extra() == {"meeting": "OFICINA", "participants": ["Eric Vazqu", "Ana Ruiz"]}
+    w.rec_people.update(["Eric Vazquez", "Eric Vazquez"])    # el mismo, leído entero
+    assert w._extra()["participants"] == ["Ana Ruiz", "Eric Vazquez"]
     w.rec_people.clear(); w.rec_meeting = ""; assert w._extra() == {}
     assert "PARTICIPANTES EN PANTALLA: Eric Vazqu, Ana Ruiz" in cuando(
         {"id": "20260930_101500", "participants": ["Eric Vazqu", "Ana Ruiz"]})
