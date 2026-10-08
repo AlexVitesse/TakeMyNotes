@@ -1723,7 +1723,9 @@ def _actas_de(project):
 def _lote(ss, hechas, cabe, extra=lambda s: ""):
     """Las actas que todavía no entraron, de la más vieja en adelante, hasta `cabe` caracteres.
     Las que no caben quedan para la próxima: el documento se pone al día por tandas en Groq
-    (12k de entrada), y de una sola vez en Gemini. -> (texto, sids)"""
+    (12k de entrada), y de una sola vez en Gemini. La primera va SIEMPRE entera, aunque no
+    quepa o `cabe` ya sea <= 0: recortarla y marcarla hecha perdía su final para siempre. Si de
+    verdad no entra en el modelo, el request falla a la vista y no se marca nada. -> (texto, sids)"""
     out, sids, n = [], [], 0
     for s in ss:
         if s["id"] in hechas:
@@ -1733,7 +1735,7 @@ def _lote(ss, hechas, cabe, extra=lambda s: ""):
                   f"{s['summary']}{extra(s)}")
         if sids and n + len(bloque) > cabe:
             break
-        out.append(bloque[:cabe])
+        out.append(bloque)
         sids.append(s["id"])
         n += len(bloque)
     return "\n\n".join(out), sids
@@ -2156,6 +2158,10 @@ def publish(sid):
                 except OSError:
                     pass
             _prune(os.path.join(LIB, old["dir"]))
+        if old.get("code") and old["code"] != code and s.get("minuta"):
+            # «Sesión: S001» y «S001/E003» son de esta sesión (el código es único en su
+            # proyecto): con el viejo, minuta_md no encontraba las capturas y no ponía imágenes
+            s["minuta"] = re.sub(rf"\b{old['code']}\b", code, s["minuta"])
         # Los archivos ya se movieron: el estado interno lo sabe YA. Si escribir la fuente falla,
         # la próxima publicación sigue desde acá en vez de sacar otro código y dejar huérfanos.
         s["lib"] = {"dir": rel, "code": code, "base": base}
@@ -2176,8 +2182,16 @@ def publish(sid):
             try:
                 prev = load_json(src)["transcription"]
                 who = {g["id"]: g.get("speaker") for g in segs}
+                renames = set()
                 for g in prev.get("segments") or []:   # el hablante es una etiqueta del usuario
-                    g["speaker"] = who.get(g["id"], g.get("speaker"))
+                    nuevo = who.get(g["id"], g.get("speaker"))
+                    if g.get("speaker") and nuevo and nuevo != g["speaker"]:
+                        renames.add((g["speaker"], nuevo))
+                    g["speaker"] = nuevo
+                # y en el texto: si no, la fuente decía «Los demás: hola» con el segmento en
+                # «Acme», y otra instalación que la importa le pasaba al modelo el nombre viejo
+                for a, b in renames:
+                    prev["text"] = relabel(prev.get("text") or "", a, b)
                 pub["transcription"] = prev
             except Exception:
                 log.warning("fuente ilegible, se reescribe: %s", src, exc_info=True)
@@ -2189,6 +2203,12 @@ def publish(sid):
             with open(md, "w", encoding="utf-8") as f:
                 f.write(minuta_md(s, code))
         return s
+
+
+def relabel(text, old, new):
+    """El hablante `old` pasa a `new` en el texto plano («Los demás: hola» -> «Acme: hola»): solo
+    la etiqueta al principio de cada turno, nunca las palabras transcritas."""
+    return re.sub(r"(^|\n\n)" + re.escape(old) + ": ", lambda m: m.group(1) + new + ": ", text)
 
 
 def republish(sid):
@@ -3984,8 +4004,7 @@ class Api:
             for g in s.get("segments") or []:
                 if g.get("speaker") == old:
                     g["speaker"] = new
-            s["transcript"] = re.sub(r"(^|\n\n)" + re.escape(old) + ": ",
-                                     lambda m: m.group(1) + new + ": ", s.get("transcript") or "")
+            s["transcript"] = relabel(s.get("transcript") or "", old, new)
         ok = bool(_patch(sid, fn))
         republish(sid)                    # el speaker de los segmentos publicados lo sigue
         return {"ok": ok, "who": new}
@@ -4757,6 +4776,8 @@ def selftest():
     api.rename_speaker(pid_, "Los demás", "Acme")       # el hablante sí sigue al usuario
     g1 = load_json(src)["transcription"]["segments"][1]
     assert g1["speaker"] == "Acme" and g1["text"] == "el presupuesto", g1
+    assert load_json(src)["transcription"]["text"] == "Yo: hola\n\nAcme: el presupuesto", \
+        "el texto publicado sigue al hablante, igual que los segmentos"
     _patch(pid_, project="B/C"); publish(pid_)          # mover: S001 en la carpeta nueva
     C = os.path.join(LIB, "B", "C")
     assert os.path.exists(os.path.join(C, "sesiones", "S001_2026-10-02_kickoff-adm.json"))
@@ -4769,7 +4790,17 @@ def selftest():
     assert s_["minuta"] == "# Minuta · Reunión inicial" and s_["summary"] == ""
     assert [e["file"] for e in s_["events"]] == ["B/C/media/S001/captura-001.png",
                                                  "B/C/media/S001/captura-002.png"]
-    assert s_["turns"][1]["who"] == "Acme"
+    assert s_["turns"][1]["who"] == "Acme" and "Acme: el presupuesto" in s_["transcript"]
+    # mover a un proyecto donde ya hay un S001: pasa a S002, y la minuta con él
+    store_session({"id": "20261001_080000", "name": "Otra", "date": "2026-10-01",
+                   "status": "done", "transcript": "x", "project": "B/E"})
+    publish("20261001_080000")
+    _patch(pid_, minuta="Sesión: S001\n- Evidencia S001/E001", project="B/E"); publish(pid_)
+    E_ = os.path.join(LIB, "B", "E")
+    mm = open(os.path.join(E_, "minutas", "S002_2026-10-02_kickoff-adm.md"), encoding="utf-8").read()
+    assert "Sesión: S002" in mm and "S002/E001" in mm and "S001" not in mm, mm
+    assert "![](../media/S002/captura-001.png)" in mm, "la captura sigue insertada"
+    api.delete_session("20261001_080000")
     api.delete_session(pid_)                            # borrada no resucita al importar
     assert import_library() == 0 and not os.path.exists(spath(pid_))
     assert not os.path.exists(os.path.join(LIB, "B")), "proyecto vacío: se borra"
@@ -4974,6 +5005,12 @@ def selftest():
     api._chat = lambda: fake_chat(None)                  # falla: se reporta, no se traga
     assert not api.minuta("s9")["ok"] and load_session("s9")["min_error"]
     del api._chat
+    # un acta que no cabe va entera, nunca recortada (y marcada hecha con su final perdido)
+    largo = [{"id": "20260801_100000", "lib": {"code": "S003"}, "summary": "A" * 100 + " FIN"},
+             {"id": "20260802_100000", "lib": {"code": "S004"}, "summary": "B"}]
+    for cabe_ in (30, -5):
+        t_, s_ids = _lote(largo, set(), cabe_)
+        assert t_.endswith("A FIN") and s_ids == ["20260801_100000"], (cabe_, t_[-20:], s_ids)
     # F3.1: resumen del proyecto, solo con las actas nuevas y citando S###
     for i, (sid_, acta) in enumerate((("20260801_100000", "DECIDIDO\n- usar sensores LoRa"),
                                       ("20260815_100000", "DECIDIDO\n- piloto en cámara 3")), 1):
