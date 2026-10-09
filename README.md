@@ -78,8 +78,9 @@ estorba y abre la ventana grande solo cuando la necesitas. Todo queda en tu disc
 - **Acta automática**: decidido, propuesto sin respuesta, descartado y por qué, ya entregado,
   preguntas abiertas y hasta 10 acciones **con dueño** (o `sin dueño`, nunca inventado).
 - **Acciones tildables** y vista **Pendientes** con las abiertas de todas las reuniones.
-- **Minuta** en markdown (formato de Dani), a pedido: cita las capturas (`S001/E003`) con la
-  imagen debajo y los **antecedentes** («este tema ya se vio en S003, el 15/08»).
+- **Minuta** en markdown (formato de Dani), a pedido: cita las capturas (`S001/E003`) y los
+  **antecedentes** («este tema ya se vio en S003, el 15/08»). Las fotos van en el **resumen del
+  proyecto**, debajo de lo que ilustran.
 - **Copiar** acta o minuta; la minuta se guarda sola en `notas/<proyecto>/minutas/`.
 - **Groq** (`openai/gpt-oss-120b`) o **Gemini** (`gemini-3.7-flash`), uno de respaldo del otro.
 - **Chat** por sesión: "¿qué acordamos sobre X?".
@@ -333,7 +334,7 @@ TakeMyNotes/
     │   ├── sesiones/S001_<fecha>_<slug>.json   # fuente original: transcripción con segmentos,
     │   │                                       #   notas y eventos. Nada generado por IA
     │   ├── media/S001/captura-001.png          # capturas, y capturas.json
-    │   ├── minutas/S001_<fecha>_<slug>.md      # minuta, con las capturas que cita
+    │   ├── minutas/S001_<fecha>_<slug>.md      # minuta, solo texto
     │   ├── resumen/proyecto.md   # conocimiento del proyecto (botón en Info)
     │   └── bugs/BUG-001.md       # un archivo por bug (botón en Info)
     └── .app/           # estado interno de la app (Obsidian no lo muestra)

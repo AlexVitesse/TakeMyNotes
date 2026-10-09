@@ -2179,7 +2179,7 @@ def publish(sid):
             _prune(os.path.join(LIB, old["dir"]))
         if old.get("code") and old["code"] != code and s.get("minuta"):
             # «Sesión: S001» y «S001/E003» son de esta sesión (el código es único en su
-            # proyecto): con el viejo, minuta_md no encontraba las capturas y no ponía imágenes
+            # proyecto): con el viejo, la minuta citaba un código que ya no es el suyo
             s["minuta"] = re.sub(rf"\b{old['code']}\b", code, s["minuta"])
         # Los archivos ya se movieron: el estado interno lo sabe YA. Si escribir la fuente falla,
         # la próxima publicación sigue desde acá en vez de sacar otro código y dejar huérfanos.
@@ -2265,8 +2265,9 @@ def sin_capturas(text):
 
 
 def minuta_md(s, code):
-    """La minuta tal como va a minutas/, con sus capturas."""
-    return con_capturas(s.get("minuta", ""), capturas_de(dict(s, lib={"code": code})))
+    """La minuta tal como va a minutas/: solo texto. Cita las capturas (S001/E003) pero no las
+    muestra; las fotos van en el resumen del proyecto (pedido del usuario, 08/10)."""
+    return sin_capturas(s.get("minuta", "")).rstrip() + "\n"
 
 
 def unpublish(s):
@@ -4852,7 +4853,7 @@ def selftest():
     E_ = os.path.join(LIB, "B", "E")
     mm = open(os.path.join(E_, "minutas", "S002_2026-10-02_kickoff-adm.md"), encoding="utf-8").read()
     assert "Sesión: S002" in mm and "S002/E001" in mm and "S001" not in mm, mm
-    assert "![](../media/S002/captura-001.png)" in mm, "la captura sigue insertada"
+    assert "![](" not in mm, "la minuta no lleva fotos"
     api.delete_session("20261001_080000")
     api.delete_session(pid_)                            # borrada no resucita al importar
     assert import_library() == 0 and not os.path.exists(spath(pid_))
@@ -5052,9 +5053,8 @@ def selftest():
     assert "ACTA:\nDECIDIDO" in pedido and len(calls) == 1 and "(Duración: 30 min)" in pedido
     assert "S001/E001 captura min 00:04 · lo que se decía: miren el buscador por SKU" in pedido
     mdp = os.path.join(LIB, INBOX, "minutas", "S001_2026-10-02_junta.md")
-    img = open(mdp, encoding="utf-8").read().splitlines()[3]
-    assert img == "![](../media/S001/captura-001.png)", img
-    assert os.path.exists(os.path.join(LIB, INBOX, "minutas", img[4:-1]))
+    mtxt = open(mdp, encoding="utf-8").read()
+    assert "S001/E001" in mtxt and "![](" not in mtxt, "cita la captura, sin la foto"
     api._chat = lambda: fake_chat(None)                  # falla: se reporta, no se traga
     assert not api.minuta("s9")["ok"] and load_session("s9")["min_error"]
     del api._chat
