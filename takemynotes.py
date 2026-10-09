@@ -54,9 +54,10 @@ CHAT_OUT = 4096           # tope de salida. Sin pedirlo, Groq pone 3072 y el tex
 # Gemini, opcional y solo para resumir/chatear (la transcripción sigue en Groq, que es quien
 # tiene Whisper). Expone un endpoint con la misma forma que el de OpenAI, así que el SDK de Groq
 # le habla tal cual cambiándole la base_url: cero dependencias nuevas.
-TRAMO_OUT = 2048          # los tramos salen en 400-800 tokens: pedir 4096 era pagar 7,2k de TPM por
-                          # request y esperar ~55 s entre tramos. Con 2048 (y el "pensar" de
-                          # gpt-oss en low) son 5,2k y ~40 s. Solo Groq: Gemini no tiene TPM.
+TRAMO_OUT = 3072          # los tramos salen en 400-800 tokens: pedir 4096 era pagar 7,2k de TPM por
+                          # request y esperar ~55 s entre tramos. 2048 se quedaba corto en una
+                          # reunión densa (SPRINT 09/10: tramo cortado, se perdía su final);
+                          # 3072 son ~6,3k de TPM. Solo Groq: Gemini no tiene TPM.
 TEMP = 0.3                # esto es extracción: el 1.0 por defecto da actas distintas en cada
                           # corrida e inventa más
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
@@ -1302,9 +1303,10 @@ def chat(client, system, user, tries=4, out=None, effort=None):
     # chat_client() y tienen que seguir funcionando contra Groq.
     model = getattr(client, "modelo", CHAT)
     out = out or getattr(client, "tope", CHAT_OUT)
-    if getattr(client, "relevo", None):
+    if getattr(client, "relevo", None) and not es_de_groq(model):
         # con un plan B, un reintento y al relevo: 20+40+60 s de esperas más el 503 hacían
-        # 10 minutos sin acta (SENTINEL, 08/10)
+        # 10 minutos sin acta (SENTINEL, 08/10). Groq no: su 429 es el balde POR MINUTO entre
+        # tramos, se espera y pasa; cortar a los 2 mandaba el acta a Gemini (SPRINT, 09/10)
         tries = min(tries, 2)
     for i in range(1, tries + 1):
         # reasoning_effort solo a gpt-oss: el "pensar" sale del mismo balde de tokens por minuto
@@ -4415,6 +4417,19 @@ def selftest():
     assert _retryable(minuto)
     caido = Exception("boom"); caido.status_code = 503
     assert _retryable(caido)
+    # Groq preferido con relevo: el 429 por minuto se espera las 4 veces, no se va a Gemini a la 2ª
+    n_ = []
+    def _crea(**k):
+        n_.append(1)
+        if len(n_) < 4:
+            raise minuto
+        return ns(choices=[ns(finish_reason="stop", message=ns(content="ok"))])
+    gq = ns(modelo="openai/gpt-oss-120b", relevo=object(), chat=ns(completions=ns(create=_crea)))
+    zz, time.sleep = time.sleep, lambda s: None
+    try:
+        assert chat(gq, "s", "u") == "ok" and len(n_) == 4
+    finally:
+        time.sleep = zz
 
     assert switch_chat(fake) and CHAT == CHAT_ALT[-1]
     assert not switch_chat(fake)      # ya estamos en el único que existe: no hay a dónde saltar
