@@ -1268,6 +1268,14 @@ def chat_client(st=None):
     elegido = (st.get("chat_model") or "").strip()
     c = Groq(api_key=st.get("key", ""), max_retries=0)
     c.modelo, c.trozo, c.tope, c.relevo, c.tramo_out = CHAT, CHAT_CHARS, CHAT_OUT, None, TRAMO_OUT
+    if st.get("gemini_key") and es_de_groq(elegido) and st.get("key"):
+        # eligió un modelo de Groq (openai/gpt-oss-120b) teniendo las dos keys: Groq resume y
+        # Gemini queda de relevo, con su modelo por defecto
+        from openai import OpenAI
+        g = OpenAI(api_key=st["gemini_key"], base_url=GEMINI_URL, max_retries=0, timeout=180)
+        g.modelo, g.trozo, g.tope, g.tramo_out, g.relevo = GEMINI_CHAT, GEMINI_CHARS, GEMINI_OUT, None, None
+        c.modelo, c.relevo = elegido, g
+        return c
     if st.get("gemini_key"):
         # El SDK de Groq NO sirve acá aunque el endpoint sea compatible: pega
         # "/openai/v1/chat/completions" a la base_url y Gemini espera "/chat/completions".
@@ -1281,6 +1289,12 @@ def chat_client(st=None):
         return g
     c.modelo = elegido or CHAT
     return c
+
+
+def es_de_groq(modelo):
+    """¿El modelo elegido en ⚙ es de Groq? Los de Gemini se llaman gemini-…: cualquier otro
+    nombre (openai/gpt-oss-120b, llama-…) decide que resume Groq aunque haya key de Gemini."""
+    return bool(modelo) and not modelo.lower().startswith("gemini")
 
 
 def chat(client, system, user, tries=4, out=None, effort=None):
@@ -3774,7 +3788,7 @@ class Api:
         g = gemini_key or st.get("gemini_key")
         # Sin Gemini, el modelo elegido es de Groq y es el que hay que probar: la UI promete
         # que Probar valida que exista. Con Gemini, a Groq le toca el suyo por defecto (relevo).
-        gm = CHAT if g else (elegido or CHAT)
+        gm = elegido if es_de_groq(elegido) else CHAT if g else (elegido or CHAT)
         c = Groq(api_key=(key or st.get("key")), max_retries=0)
         for _ in range(2):        # el segundo intento va con el relevo si CHAT ya no existe
             try:
@@ -3792,7 +3806,7 @@ class Api:
         # aparecería hasta terminar una reunión entera.
         if not g:
             return {"ok": True, "msg": f"Groq válida ✓ resume {gm}"}
-        m = elegido or GEMINI_CHAT
+        m = GEMINI_CHAT if es_de_groq(elegido) else (elegido or GEMINI_CHAT)
         try:
             from openai import OpenAI
             OpenAI(api_key=g, base_url=GEMINI_URL, max_retries=0).chat.completions.create(
@@ -3800,6 +3814,8 @@ class Api:
                 messages=[{"role": "user", "content": "hi"}])
         except Exception as e:
             return {"ok": False, "msg": f"Gemini ({m}): " + humano(e)[:130]}
+        if es_de_groq(elegido):
+            return {"ok": True, "msg": f"Las dos válidas ✓ resume {gm}, Gemini de respaldo"}
         return {"ok": True, "msg": f"Las dos válidas ✓ resume {m}, Groq de respaldo"}
 
     def __init__(self):
@@ -4626,6 +4642,10 @@ def selftest():
     c2 = chat_client({"key": "gsk_x", "gemini_key": "AIza_x", "chat_model": "gemini-otro"})
     assert c2.modelo == "gemini-otro" and c2.relevo.modelo == CHAT
     assert chat_client({"key": "gsk_x", "chat_model": "  otro  "}).modelo == "otro"
+    # un modelo de Groq elegido con las dos keys: resume Groq, Gemini de relevo
+    c3 = chat_client({"key": "gsk_x", "gemini_key": "AIza_x", "chat_model": "openai/gpt-oss-120b"})
+    assert (c3.modelo, c3.trozo, c3.relevo.modelo) == ("openai/gpt-oss-120b", CHAT_CHARS, GEMINI_CHAT)
+    assert c3.relevo.relevo is None, "el relevo no tiene relevo: no da vueltas en círculo"
 
     # el relevo repite el trabajo entero con el otro proveedor, no lo continúa a medias
     vistos = []
