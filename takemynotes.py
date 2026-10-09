@@ -1636,8 +1636,12 @@ documento anterior: lo que no se sabe dice "No se definió". Sin tablas. Formato
 - <decisión> (S###)
 ## Historial relevante
 - dd/mm/aaaa · S### — <qué pasó en esa reunión que importa para el proyecto>
-Citá siempre la sesión de donde sale cada decisión o hecho, con su código tal cual (S003), y los
-momentos con capturas como S003/E002 si el acta los menciona."""
+Citá siempre la sesión de donde sale cada decisión o hecho, con su código tal cual (S003). Cada
+acta trae sus EVENTOS (capturas de pantalla, con su minuto, lo que se decía y lo que se leía en
+pantalla): cuando una captura muestra algo que el documento describe (un diagrama, la arquitectura,
+una pantalla del sistema, un cronograma), citala en esa misma línea como S003/E002, tal cual viene.
+Solo las que aportan, como mucho una por línea; la imagen la agrega el programa. No escribas
+imágenes ni rutas."""
 
 
 BUGS_SYS = """Llevás el registro de BUGS de un proyecto, en español y en markdown (va a Obsidian). Un
@@ -1952,6 +1956,13 @@ def retryable_sessions():
             yield s["id"]
 
 
+def _acta_huerfana(s):
+    """Transcrita, sin acta, y el proceso que la estaba resumiendo murió (se cerró el widget a
+    mitad del acta). retryable_sessions no la ve: ya no está en error y los canales se borraron."""
+    return (s.get("status") == "done" and not s.get("summary") and _stale(s)
+            and bool(s.get("transcript") or s.get("notes")))
+
+
 def auto_retry(owner=None):
     """Sesiones que fallaron por red, o que quedaron a medias porque se cerró el proceso que las
     transcribía: se reintentan solas. Corre en el widget y en la ventana, así que cerrar el
@@ -1962,8 +1973,16 @@ def auto_retry(owner=None):
         time.sleep(AUTO_RETRY)
         try:
             sids = list(retryable_sessions())
-            if not sids or not net_up():
+            actas = [s["id"] for s in iter_sessions() if _acta_huerfana(s)]
+            if not (sids or actas) or not net_up():
                 continue
+            for sid in actas:
+                # se reclama como una transcripción: el otro proceso ve el pid vivo y no entra
+                if _patch(sid, lambda s: False if not _acta_huerfana(s)
+                          else s.update(pid=os.getpid(), stage="Resumiendo…")):
+                    log.info("retomo el acta de %s", sid)
+                    auto_summary(sid)
+                    republish(sid)
             for sid in sids:
                 if claim(sid):
                     log.info("reintento automático de %s", sid)
@@ -2219,17 +2238,35 @@ def republish(sid):
         log.exception("publicar %s", sid)
 
 
-def minuta_md(s, code):
-    """La minuta tal como va a minutas/: debajo de cada referencia a una captura, la imagen, para
-    que Obsidian la muestre. La pone el código, no el modelo (que no sabe las rutas)."""
-    files = {e["id"]: os.path.basename(e["file"]) for e in s.get("events") or []
-             if e.get("type") == "capture" and e.get("file")}
-    out = []
-    for line in s.get("minuta", "").rstrip().splitlines():
+def capturas_de(s):
+    """{"S001/E003": "S001/captura-003.png"} de una sesión publicada: lo que un .md puede citar."""
+    code = (s.get("lib") or {}).get("code")
+    return {f"{code}/{e['id']}": f"{code}/{os.path.basename(e['file'])}"
+            for e in s.get("events") or []
+            if code and e.get("type") == "capture" and e.get("file")}
+
+
+def con_capturas(text, files):
+    """Debajo de la primera línea que cita cada captura (S001/E003), su imagen, para que Obsidian
+    la muestre. La pone el código, no el modelo (que no sabe las rutas). Una vez por captura."""
+    out, vistas = [], set()
+    for line in sin_capturas(text).rstrip().splitlines():
         out.append(line)
-        out += [f"![](../media/{code}/{files[x]})" for x in re.findall(rf"{code}/(E\d+)", line)
-                if x in files]
+        for ref in re.findall(r"\b(S\d+/E\d+)\b", line):
+            if ref in files and ref not in vistas:
+                vistas.add(ref)
+                out.append(f"![](../media/{files[ref]})")
     return "\n".join(out) + "\n"
+
+
+def sin_capturas(text):
+    """El .md sin las líneas de imagen: así vuelve al modelo, que si no las copiaba y se duplicaban."""
+    return re.sub(r"(?m)^!\[\]\(\.\./media/[^)]*\)\n?", "", text)
+
+
+def minuta_md(s, code):
+    """La minuta tal como va a minutas/, con sus capturas."""
+    return con_capturas(s.get("minuta", ""), capturas_de(dict(s, lib={"code": code})))
 
 
 def unpublish(s):
@@ -4090,12 +4127,13 @@ class Api:
         if not project:
             return {"ok": False, "msg": "La sesión no tiene proyecto (está en la Bandeja)."}
         md = os.path.join(LIB, project, "resumen", "proyecto.md")
-        prev = open(md, encoding="utf-8").read() if os.path.exists(md) else ""
+        prev = sin_capturas(open(md, encoding="utf-8").read()) if os.path.exists(md) else ""
         est, ss = _estado(project), _actas_de(project)
         hechas = set(est.get("proyecto") or [])
 
         def fn(c):
-            texto, sids = _lote(ss, hechas, getattr(c, "trozo", CHAT_CHARS) - len(prev) - 1500)
+            texto, sids = _lote(ss, hechas, getattr(c, "trozo", CHAT_CHARS) - len(prev) - 1500,
+                                lambda s: "\nEVENTOS:\n" + eventos_txt(s, s["lib"]["code"]))
             if not sids:
                 return None, []
             return chat(c, PROYECTO_SYS, f"PROYECTO: {project}\n\nDOCUMENTO ANTERIOR:\n"
@@ -4108,8 +4146,11 @@ class Api:
         if not sids:
             return {"ok": True, "msg": "El resumen ya está al día.", "path": md}
         os.makedirs(os.path.dirname(md), exist_ok=True)
+        files = {}
+        for s in ss:
+            files.update(capturas_de(s))
         with open(md, "w", encoding="utf-8") as f:
-            f.write(out.strip() + "\n")
+            f.write(con_capturas(out.strip(), files))
         est["proyecto"] = sorted(hechas | set(sids))
         _guardar_estado(project, est)
         quedan = sum(s["id"] not in est["proyecto"] for s in ss)
@@ -4522,6 +4563,18 @@ def selftest():
     busy = {"status": "done", "stage": "Resumiendo… 2/4", "pid": 999999999}
     assert _stale(busy) and _view(busy)["stage"] == ""   # un resumen huérfano no gira para siempre
     assert not _stale({"status": "done", "stage": "", "pid": 999999999})
+    assert _acta_huerfana(dict(busy, transcript="hola")), "se cerró resumiendo: se retoma"
+    assert not _acta_huerfana(dict(busy, transcript="hola", summary="ACTA"))
+    assert not _acta_huerfana({"status": "done", "stage": "Resumiendo…", "pid": os.getpid(),
+                               "transcript": "hola"}), "la está resumiendo un proceso vivo"
+    # capturas en los .md: una imagen por captura citada, y el modelo no las ve ni las duplica
+    fl = {"S001/E001": "S001/captura-001.png", "S002/E003": "S002/captura-003.png"}
+    doc = con_capturas("## Decisiones\n- prefijo IoT (S001, S001/E001)\n- otra S001/E001 y S009/E1"
+                       "\n- diagrama S002/E003", fl)
+    assert doc == ("## Decisiones\n- prefijo IoT (S001, S001/E001)\n![](../media/S001/captura-001.png)"
+                   "\n- otra S001/E001 y S009/E1\n- diagrama S002/E003\n"
+                   "![](../media/S002/captura-003.png)\n"), doc
+    assert "![](" not in sin_capturas(doc) and con_capturas(doc, fl) == doc, "rehacerlo no duplica"
 
     global LIB, NOTAS, SETTINGS_PATH         # todo de juguete, no toca las notas reales
     import tempfile
