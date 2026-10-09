@@ -1387,29 +1387,34 @@ SECCIONES, en este orden. Una sección sin contenido NO SE ESCRIBE: nada de "(ni
 asignaron acciones", "sin motivo dicho" ni "no se indica".
 EN RESUMEN: de 2 a 4 frases, sin bullets: de qué fue la reunión y cómo quedó (lo decidido más
 importante, lo que sigue y lo que está trabado).
-DECIDIDO: solo aquello a lo que alguien se comprometió o que quedó zanjado. Un elogio, una opinión
-o una descripción de cómo funciona algo no es una decisión.
+DECIDIDO: solo lo que quedó zanjado (se elige, se aprueba, se descarta para siempre). Un elogio,
+una opinión o una descripción de cómo funciona algo no es una decisión, y lo que alguien va a
+hacer tampoco: eso va solo en ACCIONES.
 ACCIONES: solo lo que alguien dijo que va a hacer ("voy a", "te hago", "me toca") o lo que le
-pidieron y aceptó. El responsable es quien lo dijo, no de quien se habla. Agrupadas por
+pidieron y aceptó. El responsable es quien lo dijo, no de quien se habla. «Los demás» no es una
+persona, es la etiqueta del audio de la reunión: si por el contenido se sabe quién lo dijo, usá
+su nombre; si no, va a SIN DUEÑO. Agrupadas por
 responsable: una línea con el nombre en negrita (**Eric**) y debajo, en bullets, todas sus
-acciones. No repitas el nombre dentro del bullet ni abras dos veces el mismo responsable, y no
+acciones, en infinitivo ("Hablar con Brandon por la API key", no "Hablaré..."). Que alguien
+diga que algo no lo probó no es una acción. No repitas el nombre dentro del bullet ni abras dos veces el mismo responsable, y no
 abras un responsable sin acciones. Primero quien más carga lleva; al final **SIN DUEÑO - ASIGNAR**
 solo si hay algo que nadie tomó. 10 como máximo, fusionando las que son la misma. La que dependa de
 algo abierto cierra su bullet con " - Bloqueada por: ...". Si quien convoca cerró enumerando
 acuerdos (uno, dos, tres...), van primero, tal como los dijo.
 BLOQUEOS Y PREGUNTAS: lo que alguien dijo que frena el trabajo, y las preguntas que alguien HIZO
-en voz alta y nadie contestó, escritas para que se entiendan solas. No formules preguntas propias
-sobre lo que no quedó claro.
+en voz alta y nadie contestó, escritas para que se entiendan solas pero con sus palabras. No
+formules preguntas propias sobre lo que no quedó claro, ni conviertas en pregunta un "lo tengo que
+ver con X" (eso es una acción) o un saludo ("¿qué están haciendo?").
 OTROS PUNTOS: un bullet por cosa, empezando con **Propuesto:** (alguien lo planteó y nadie
 contestó), **Descartado:** (se propuso y se cayó; con el motivo si se dijo, y el rechazo puede
 venir mucho después de la propuesta) o **Ya entregado:** (se mostró o se dio por hecho; nunca lo
-repitas como pendiente). 8 como máximo, juntando las variantes del mismo tema. Lo dicho al pasar,
+repitas como pendiente). 8 como máximo, juntando las variantes del mismo tema. Nada que ya esté
+en DECIDIDO o en ACCIONES: si alguien lo tomó, es una acción, no un Propuesto. Lo dicho al pasar,
 charla personal o fuera de tema no va.
-QUIÉNES: al final, una línea por persona que habló o fue nombrada: nombre, y entre paréntesis su
-rol concreto y su lado (de quien convoca / del cliente) solo si el texto lo deja claro. Para el
-lado: quien dice "su/ustedes" hablando del negocio del otro vende, es de quien convoca; quien
-habla en primera persona de la operación compra, es del cliente; quien se presenta ante los
-demás suele ser de quien convoca. Si viene PARTICIPANTES EN PANTALLA, son nombres leídos de la
+QUIÉNES: al final, una línea por PERSONA que habló o fue nombrada: nombre, y entre paréntesis su
+rol concreto y su lado (de quien convoca / del cliente) solo si alguien lo dijo. Si no se dijo,
+el nombre solo: no lo deduzcas. Empresas, productos, áreas, «Yo», «Los demás» y los tratamientos
+sueltos («Inge», «licenciado», «chicos») no son personas y no van. Si viene PARTICIPANTES EN PANTALLA, son nombres leídos de la
 pantalla (pueden venir cortados o ser títulos de ventana como «Google Docs»): usalos para
 nombrar bien a la gente y descartá lo que no sea una persona; los que solo estaban conectados van
 juntos en una última línea «También conectados: …». Las líneas PERSONAS de los tramos son materia
@@ -1419,14 +1424,20 @@ turno no encaja con su etiqueta, mandá el contenido y agregá (inferido). Si no
 hablante, no atribuyas a nadie lo que no se pueda atribuir por el contenido.
 Fechas: viene la FECHA de la reunión. Si alguien dice una fecha relativa ("el viernes", "en dos
 semanas") y se puede calcular desde ahí, escribí la fecha absoluta dd/mm/aaaa y entre paréntesis
-lo que se dijo. Si no se puede calcular, copiá lo que se dijo tal cual."""
+lo que se dijo. Si no se puede calcular, copiá lo que se dijo tal cual.
+Antes de responder, releé: cada cosa aparece en UNA sola sección, y cada pregunta, nombre y
+estado (listo / atrasado / pendiente) se puede señalar en el texto. Lo que no, se borra."""
 TRAMO_SYS = """Extraé en español, en bullets y sin introducción, lo que pasa en este TRAMO de una
 reunión. Empezá con una línea PERSONAS: y ahí anotá a cada quien se nombre en el tramo con la
 frase textual que lo delata: cómo se presentó, cómo lo llamaron, o un pedazo de lo que dijo donde
 use "ustedes/su" o "nosotros/nuestro". La frase, no una conclusión tuya. Sin frase no lo pongas.
 Si alguien enumera acuerdos ("uno... dos... tres..."), copiá la enumeración entera tal cual.
 Después, un bullet por cosa, cada uno marcado con DECIDIDO / PROPUESTO / DESCARTADO / YA
-ENTREGADO / PREGUNTA SIN RESPONDER / TAREA (con responsable, o SIN DUEÑO). Si alguien tumba,
+ENTREGADO / PREGUNTA SIN RESPONDER / TAREA (con responsable, o SIN DUEÑO). Cada cosa con UNA
+sola marca: lo que alguien se llevó es TAREA, no además PROPUESTO ni DECIDIDO. PREGUNTA SIN
+RESPONDER solo si alguien la hizo en voz alta: copiala entre comillas con sus palabras; nunca
+una pregunta tuya sobre lo que falta. «Los demás» es la etiqueta del audio, no una persona: de
+responsable va el nombre si el contenido lo dice, si no SIN DUEÑO. Si alguien tumba,
 frena o le pone un pero a algo, va como DESCARTADO con la frase con la que lo tumbó: es lo
 primero que se pierde al resumir. Copiá los nombres propios, marcas y cifras tal cual aparecen,
 aunque estén mal transcritos. Solo lo que está en el texto.
