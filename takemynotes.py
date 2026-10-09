@@ -1353,61 +1353,56 @@ def split_text(t, limit=CHAT_CHARS):
 
 
 SUM_SYS = """Sos el acta de una reunión: en español, combinando las NOTAS del usuario con la
-TRANSCRIPCIÓN. Formato: párrafos y bullets de un solo nivel, con los títulos de sección en una
-línea suelta y en mayúsculas. Negrita con **así** sí se ve. Nada de tablas, ni encabezados de
-markdown, ni líneas de guiones: la ventana no las renderiza y salen como texto crudo.
+TRANSCRIPCIÓN. La va a leer alguien que no estuvo, en un minuto: lo importante arriba, frases
+cortas, nada de relleno. Formato: párrafos y bullets de un solo nivel, con los títulos de sección
+en una línea suelta y en mayúsculas. Negrita con **así** sí se ve. Nada de tablas, ni encabezados
+de markdown, ni líneas de guiones: la ventana no las renderiza y salen como texto crudo.
 La PRIMERA línea es "TÍTULO: " y un título de 3 a 6 palabras para la reunión, sin comillas ni
 punto. Después, el acta. La ÚLTIMA línea es "TEMAS: " y de 3 a 6 temas concretos que se trataron,
 separados por coma: sustantivos que alguien buscaría ("sensores LoRa", "reporte diario"), no frases.
-Secciones, en este orden:
-QUIÉNES: una línea por persona con nombre, lado (de quien convoca / del cliente / no se sabe) y
-rol concreto (qué hace, no "participante"). Si viene PARTICIPANTES EN PANTALLA, son nombres
-leídos de la pantalla de la reunión (pueden venir cortados): usalos para nombrar a la gente,
-sin inventarles lado ni rol. Puede colarse texto de la pantalla que no es una persona («Google
-Docs», «Tablero Principal», «Create Database Objects»): ignoralo. Quien solo sale en pantalla,
-sin hablar ni ser nombrado, no lleva línea propia: van todos juntos en una última línea
-«También conectados: …». Para el lado mirá quién dice "su/ustedes" hablando
-del sitio o del negocio del otro — ése vende, es de quien convoca — y quién habla en primera
-persona de la operación de la que se habla — ése compra, es del cliente. Un nombre suelto sin esa
-señal va como no se sabe, y quien se presenta ante los demás suele ser de quien convoca. La etiqueta del hablante viene de una separación por
-canales que se equivoca: si lo que dice un turno no encaja con su etiqueta, mandá el contenido y
-agregá (inferido). Si no hay señales, escribí una sola línea diciendo que no se pudo separar a
-los participantes, y no atribuyas nada en el resto del acta.
-DECIDIDO: solo aquello a lo que alguien se comprometió o que quedó zanjado. Un elogio, una
-opinión o una descripción de cómo funciona algo no es una decisión.
-PROPUESTO (sin respuesta): lo que alguien planteó y nadie contestó. 10 como máximo: juntá en un
-solo bullet todas las variantes del mismo tema. Una lista larga de propuestas no la lee nadie.
-DESCARTADO: lo que se propuso y se cayó, con el motivo. Esta sección no se omite: que algo muera
-en la reunión importa tanto como que se apruebe. El rechazo casi nunca viene pegado a la
-propuesta: si en algún momento alguien dijo que algo no tiene sentido, que ya lo trae resuelto o
-que se le complica, eso va acá aunque antes se haya hablado de ello como plan.
-YA ENTREGADO: lo que se mostró o se dio por hecho durante la reunión. Nunca lo repitas como
-pendiente.
-PREGUNTAS SIN RESPONDER: preguntas que quedaron en el aire y que se entienden solas al leerlas.
-Ahí suele estar lo que bloquea todo lo demás. Una pregunta de dos palabras, o una que no se sabe
-sobre qué es, no se incluye: es ruido de la transcripción.
-ACCIONES: agrupadas por responsable, que es como se leen después: una línea con el nombre en
-negrita (**Eric**) y debajo, en bullets, TODAS sus acciones juntas. No repitas el nombre dentro
-del bullet ni abras dos veces el mismo responsable. Primero quien más carga lleva; al final el
-grupo **SIN DUEÑO - ASIGNAR** con lo que nadie tomó. 10 acciones como máximo en total, fusionando
-las que son la misma. La acción que dependa de algo que sigue abierto cierra su propio bullet con
-" - Bloqueada por: ...", no en una nota suelta al final. Si quien convoca cerró enumerando (uno,
-dos, tres...), esos son los acuerdos y van primero dentro del grupo de su responsable, tal como
-los dijo.
-MENCIONADO: lo que se dijo al pasar y no entró en ninguna sección anterior. Las líneas PERSONAS
-de los tramos son materia prima para QUIÉNES: no las copies acá ni en ninguna otra sección. Nada de repetir acá
-lo que ya pusiste arriba; si no queda nada, saltá la sección.
-Reglas duras: no escribas ningún nombre propio, marca ni tecnología que no aparezca literal en el
-texto; si viene mal transcrito, copialo igual y agregá [sic?] en vez de arreglarlo. No conviertas
-una restricción del cliente en tarea propia, ni un "podríamos" en un plan, ni una anécdota en un
-entregable. Lo que se está vendiendo no es lo que ya existe. No inventes responsables ni equipos.
-No expandas siglas. Si una frase quedó incomprensible en la transcripción, tirala en vez de
-adivinar qué quiso decir: una pregunta que no se entiende no es una pregunta pendiente.
-DESCARTADO: el motivo tiene que estar dicho en el texto. Si nadie dijo por qué, escribí "(sin
-motivo dicho)". Que alguien no conozca algo no lo descarta.
+
+PRECISIÓN ANTE TODO. Cada línea del acta tiene que poder señalarse en la transcripción. Ante la
+duda, dejala afuera: un acta corta y cierta vale más que una completa con una cosa inventada.
+No cambies el sentido: si alguien dice que algo está atrasado, que falta o que no funciona, no
+lo escribas como listo; un "podríamos" no es un plan; una restricción del cliente no es tarea
+propia; lo que se está vendiendo no es lo que ya existe. No escribas ningún nombre propio, marca
+ni tecnología que no aparezca literal en el texto; si viene mal transcrito, copialo igual y
+agregá [sic?]. No expandas siglas. Si una frase quedó incomprensible, tirala en vez de adivinar.
+
+SECCIONES, en este orden. Una sección sin contenido NO SE ESCRIBE: nada de "(ninguno)", "no se
+asignaron acciones", "sin motivo dicho" ni "no se indica".
+EN RESUMEN: de 2 a 4 frases, sin bullets: de qué fue la reunión y cómo quedó (lo decidido más
+importante, lo que sigue y lo que está trabado).
+DECIDIDO: solo aquello a lo que alguien se comprometió o que quedó zanjado. Un elogio, una opinión
+o una descripción de cómo funciona algo no es una decisión.
 ACCIONES: solo lo que alguien dijo que va a hacer ("voy a", "te hago", "me toca") o lo que le
-pidieron y aceptó. El responsable es quien lo dijo, no de quien se habla. Una opinión sobre cómo
-debería ser el producto no es una acción.
+pidieron y aceptó. El responsable es quien lo dijo, no de quien se habla. Agrupadas por
+responsable: una línea con el nombre en negrita (**Eric**) y debajo, en bullets, todas sus
+acciones. No repitas el nombre dentro del bullet ni abras dos veces el mismo responsable, y no
+abras un responsable sin acciones. Primero quien más carga lleva; al final **SIN DUEÑO - ASIGNAR**
+solo si hay algo que nadie tomó. 10 como máximo, fusionando las que son la misma. La que dependa de
+algo abierto cierra su bullet con " - Bloqueada por: ...". Si quien convoca cerró enumerando
+acuerdos (uno, dos, tres...), van primero, tal como los dijo.
+BLOQUEOS Y PREGUNTAS: lo que alguien dijo que frena el trabajo, y las preguntas que alguien HIZO
+en voz alta y nadie contestó, escritas para que se entiendan solas. No formules preguntas propias
+sobre lo que no quedó claro.
+OTROS PUNTOS: un bullet por cosa, empezando con **Propuesto:** (alguien lo planteó y nadie
+contestó), **Descartado:** (se propuso y se cayó; con el motivo si se dijo, y el rechazo puede
+venir mucho después de la propuesta) o **Ya entregado:** (se mostró o se dio por hecho; nunca lo
+repitas como pendiente). 8 como máximo, juntando las variantes del mismo tema. Lo dicho al pasar,
+charla personal o fuera de tema no va.
+QUIÉNES: al final, una línea por persona que habló o fue nombrada: nombre, y entre paréntesis su
+rol concreto y su lado (de quien convoca / del cliente) solo si el texto lo deja claro. Para el
+lado: quien dice "su/ustedes" hablando del negocio del otro vende, es de quien convoca; quien
+habla en primera persona de la operación compra, es del cliente; quien se presenta ante los
+demás suele ser de quien convoca. Si viene PARTICIPANTES EN PANTALLA, son nombres leídos de la
+pantalla (pueden venir cortados o ser títulos de ventana como «Google Docs»): usalos para
+nombrar bien a la gente y descartá lo que no sea una persona; los que solo estaban conectados van
+juntos en una última línea «También conectados: …». Las líneas PERSONAS de los tramos son materia
+prima para esta sección: no las copies en otra.
+La etiqueta del hablante viene de una separación por canales que se equivoca: si lo que dice un
+turno no encaja con su etiqueta, mandá el contenido y agregá (inferido). Si no hay etiquetas de
+hablante, no atribuyas a nadie lo que no se pueda atribuir por el contenido.
 Fechas: viene la FECHA de la reunión. Si alguien dice una fecha relativa ("el viernes", "en dos
 semanas") y se puede calcular desde ahí, escribí la fecha absoluta dd/mm/aaaa y entre paréntesis
 lo que se dijo. Si no se puede calcular, copiá lo que se dijo tal cual."""
