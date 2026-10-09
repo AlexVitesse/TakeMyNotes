@@ -1384,6 +1384,7 @@ lo escribas como listo; un "podríamos" no es un plan; una restricción del clie
 propia; lo que se está vendiendo no es lo que ya existe. No escribas ningún nombre propio, marca
 ni tecnología que no aparezca literal en el texto; si viene mal transcrito, copialo igual y
 agregá [sic?]. No expandas siglas. Si una frase quedó incomprensible, tirala en vez de adivinar.
+Nunca copies contraseñas, claves ni tokens aunque se digan en voz alta: escribí [contraseña].
 
 SECCIONES, en este orden. Una sección sin contenido NO SE ESCRIBE: nada de "(ninguno)", "no se
 asignaron acciones", "sin motivo dicho" ni "no se indica".
@@ -1391,22 +1392,27 @@ EN RESUMEN: de 2 a 4 frases, sin bullets: de qué fue la reunión y cómo quedó
 importante, lo que sigue y lo que está trabado).
 DECIDIDO: solo lo que quedó zanjado (se elige, se aprueba, se descarta para siempre). Un elogio,
 una opinión o una descripción de cómo funciona algo no es una decisión, y lo que alguien va a
-hacer tampoco: eso va solo en ACCIONES.
+hacer tampoco: eso va solo en ACCIONES. Las reglas que fija quien dirige ("tiene que ir
+comentado", "los IDs van de la 50 en adelante") son DECIDIDO, juntas en un solo bullet por tema;
+no son Propuesto.
 ACCIONES: solo lo que alguien dijo que va a hacer ("voy a", "te hago", "me toca") o lo que le
 pidieron y aceptó. El responsable es quien lo dijo, no de quien se habla. «Los demás» no es una
 persona, es la etiqueta del audio de la reunión: si por el contenido se sabe quién lo dijo, usá
-su nombre; si no, va a SIN DUEÑO. Agrupadas por
+su nombre; si no, va a SIN DUEÑO. Un encargo directo ("te encargaría a ti que hicieras X",
+"tú tendrías que") es acción de a quien se le habla, si se sabe quién es. Agrupadas por
 responsable: una línea con el nombre en negrita (**Eric**) y debajo, en bullets, todas sus
 acciones, en infinitivo ("Hablar con Brandon por la API key", no "Hablaré..."). Que alguien
-diga que algo no lo probó no es una acción. No repitas el nombre dentro del bullet ni abras dos veces el mismo responsable, y no
-abras un responsable sin acciones. Primero quien más carga lleva; al final **SIN DUEÑO - ASIGNAR**
+diga que algo no lo probó no es una acción. No repitas el nombre dentro del bullet ni abras
+dos veces el mismo responsable, y no abras un responsable sin acciones. Primero quien más carga lleva; al final **SIN DUEÑO - ASIGNAR**
 solo si hay algo que nadie tomó. 10 como máximo, fusionando las que son la misma. La que dependa de
 algo abierto cierra su bullet con " - Bloqueada por: ...". Si quien convoca cerró enumerando
 acuerdos (uno, dos, tres...), van primero, tal como los dijo.
 BLOQUEOS Y PREGUNTAS: lo que alguien dijo que frena el trabajo, y las preguntas que alguien HIZO
 en voz alta y nadie contestó, escritas para que se entiendan solas pero con sus palabras. No
 formules preguntas propias sobre lo que no quedó claro, ni conviertas en pregunta un "lo tengo que
-ver con X" (eso es una acción) o un saludo ("¿qué están haciendo?").
+ver con X" (eso es una acción) o un saludo ("¿qué están haciendo?"). Si después alguien la
+contestó, aunque sea más adelante, NO va. Una pregunta para guiar la charla ("¿puedes mostrar
+esto?", "¿qué es lo que hace?") tampoco.
 OTROS PUNTOS: un bullet por cosa, empezando con **Propuesto:** (alguien lo planteó y nadie
 contestó), **Descartado:** (se propuso y se cayó; con el motivo si se dijo, y el rechazo puede
 venir mucho después de la propuesta) o **Ya entregado:** (se mostró o se dio por hecho; nunca lo
@@ -1415,7 +1421,8 @@ en DECIDIDO o en ACCIONES: si alguien lo tomó, es una acción, no un Propuesto.
 charla personal o fuera de tema no va.
 QUIÉNES: al final, una línea por PERSONA que habló o fue nombrada: nombre, y entre paréntesis su
 rol concreto y su lado (de quien convoca / del cliente) solo si alguien lo dijo. Si no se dijo,
-el nombre solo: no lo deduzcas. Empresas, productos, áreas, «Yo», «Los demás» y los tratamientos
+el nombre solo: no lo deduzcas. Si el mismo nombre viene escrito de dos formas (Eric / Arik),
+es una persona: va una vez. Empresas, productos, áreas, «Yo», «Los demás» y los tratamientos
 sueltos («Inge», «licenciado», «chicos») no son personas y no van. Si viene PARTICIPANTES EN PANTALLA, son nombres leídos de la
 pantalla (pueden venir cortados o ser títulos de ventana como «Google Docs»): usalos para
 nombrar bien a la gente y descartá lo que no sea una persona; los que solo estaban conectados van
@@ -1437,7 +1444,9 @@ Si alguien enumera acuerdos ("uno... dos... tres..."), copiá la enumeración en
 Después, un bullet por cosa, cada uno marcado con DECIDIDO / PROPUESTO / DESCARTADO / YA
 ENTREGADO / PREGUNTA SIN RESPONDER / TAREA (con responsable, o SIN DUEÑO). Cada cosa con UNA
 sola marca: lo que alguien se llevó es TAREA, no además PROPUESTO ni DECIDIDO. PREGUNTA SIN
-RESPONDER solo si alguien la hizo en voz alta: copiala entre comillas con sus palabras; nunca
+RESPONDER solo si alguien la hizo en voz alta y en el tramo nadie la contestó: copiala entre
+comillas con sus palabras; una regla que fija quien dirige ("tiene que", "debe ir") es
+DECIDIDO; nunca copies contraseñas (escribí [contraseña]); nunca
 una pregunta tuya sobre lo que falta. «Los demás» es la etiqueta del audio, no una persona: de
 responsable va el nombre si el contenido lo dice, si no SIN DUEÑO. Si alguien tumba,
 frena o le pone un pero a algo, va como DESCARTADO con la frase con la que lo tumbó: es lo
