@@ -75,14 +75,16 @@ estorba y abre la ventana grande solo cuando la necesitas. Todo queda en tu disc
 <td width="50%" valign="top">
 
 ### ✦ Acta y chat
-- **Acta automática**: decidido, propuesto sin respuesta, descartado y por qué, ya entregado,
-  preguntas abiertas y hasta 10 acciones **con dueño** (o `sin dueño`, nunca inventado).
+- **Acta automática**, para leer en un minuto: título, EN RESUMEN, decidido, hasta 10 acciones
+  **con dueño** (o `SIN DUEÑO`, nunca inventado), bloqueos y preguntas hechas en voz alta, otros
+  puntos (propuesto, descartado y por qué, ya entregado) y quiénes estaban. Sin contraseñas.
 - **Acciones tildables** y vista **Pendientes** con las abiertas de todas las reuniones.
 - **Minuta** en markdown (formato de Dani), a pedido: cita las capturas (`S001/E003`) y los
   **antecedentes** («este tema ya se vio en S003, el 15/08»). Las fotos van en el **resumen del
   proyecto**, debajo de lo que ilustran.
 - **Copiar** acta o minuta; la minuta se guarda sola en `notas/<proyecto>/minutas/`.
-- **Groq** (`openai/gpt-oss-120b`) o **Gemini** (`gemini-3.7-flash`), uno de respaldo del otro.
+- **Gemini** (`gemini-3.7-flash`) resume y **Groq** (`openai/gpt-oss-120b`) es su respaldo; al
+  revés si eliges un modelo de Groq en ⚙.
 - **Chat** por sesión: "¿qué acordamos sobre X?".
 
 </td>
@@ -242,7 +244,11 @@ antes de grabar una reunión entera.
 
 - **La transcripción repite frases o todo sale como texto corrido** — grabaste con parlantes y el
   micro captó el audio de la PC. La app descarta ese eco; si el micro no aporta nada propio, entrega
-  texto sin etiquetas con un aviso. Usa auriculares.
+  texto sin etiquetas con un aviso. Usa auriculares. **Ojo con el micro del headset**: el
+  «Micrófono externo (Realtek)» de este equipo capta 83–100% de lo que suena en los audífonos
+  (medido el 08 y 09/10), y Windows lo vuelve a poner por defecto al conectarlo. Elige «Varios
+  micrófonos (Intel)» en Sonido de Windows o usa otros audífonos. El log dice el eco de cada
+  sesión: «eco en el micro N%, aporte propio N%».
 - **«No se pudo resumir»** con un 429 — agotaste la cuota del día (Groq: 200k tokens; Gemini: ~20
   resúmenes por modelo). Cambia el modelo en ⚙ o espera; el botón **▶ Generar resumen** reintenta.
 - **«model_not_found»** — Groq retiró el modelo. La app prueba sola un relevo; el arreglo definitivo
@@ -265,7 +271,7 @@ antes de grabar una reunión entera.
 |------------------|---------|-----------------------------------------------------------------|
 | `key_enc`        | —       | API key de Groq **cifrada con DPAPI**.                          |
 | `gemini_key_enc` | —       | API key de Gemini, cifrada igual. Si está, resume ella.         |
-| `chat_model`     | —       | Modelo del resumen. Vacío = el del proveedor activo.            |
+| `chat_model`     | —       | Modelo del resumen. Vacío = el del proveedor activo; uno de Groq hace resumir a Groq aunque haya Gemini. |
 | `keep_audio`     | `true`  | Conservar el `.wav` tras transcribir (~2 MB/min) para auditar.  |
 | `label_speakers` | `true`  | Etiquetar "Yo" vs "Los demás".                                  |
 | `theme`          | `auto`  | `auto` (sigue a Windows) · `light` · `dark`.                    |
@@ -290,7 +296,14 @@ dónde se va el tiempo cuando algo se siente lento; después conviene apagarlo.
 
 `chat_model` existe porque los catálogos cambian sin avisar —Groq retiró `llama-3.3-70b-versatile`
 de un día para otro— y porque **la cuota gratuita de Gemini es por modelo**: agotado
-`gemini-3.7-flash` se sigue con `gemini-3.5-flash` cambiando una palabra.
+`gemini-3.7-flash` se sigue con `gemini-3.5-flash` cambiando una palabra. Si el nombre no empieza
+con `gemini` (p. ej. `openai/gpt-oss-120b`), resume Groq y Gemini queda de respaldo.
+
+**Por qué Gemini y no gpt-oss** (probado el 08 y 09/10 con reuniones reales): Groq gratis no deja
+pasar una reunión entera, así que gpt-oss la resume por tramos y pierde el hilo; aun con reglas
+explícitas copiaba contraseñas, inventaba preguntas y repetía lo mismo en dos secciones. Gemini la
+lee de una pasada y sigue las reglas. El costo: el plan gratis entrena con tus datos y da ~20 actas
+por día (con facturación activada no entrena).
 
 ## 🔒 Privacidad
 
@@ -427,7 +440,7 @@ entre hilos → sin cuelgues):
   cabe entera y el acta sale de una sola pasada, que es la diferencia entre capturar o perder un
   descarte cuya razón se dijo veinte minutos después. `split_text()` corta por párrafo en trozos
   de `CHAT_CHARS`, se resume cada tramo y después los resúmenes. Cada tramo recibe tus notas y
-  quién es quién según los tramos anteriores, con tope de salida de 2048 y razonamiento `low`
+  quién es quién según los tramos anteriores, con tope de salida de 3072 y razonamiento `low`
   para no esperar al balde por minuto; el acta recibe la fecha, para escribir fechas absolutas, y
   trae el título en su primera línea (un request menos). `chat()` respeta `retry-after`
   en los 429. Los clientes se crean con `max_retries=0` **a propósito**: los reintentos del SDK
@@ -437,7 +450,10 @@ entre hilos → sin cuelgues):
 - **Qué le exige `SUM_SYS` al modelo**: `gpt-oss-120b` devolvía tareas en tabla, resúmenes de
   hasta el 95% del largo de la transcripción, y se **inventaba responsables**. El prompt pide
   párrafos y bullets de un nivel; una tarea **solo si alguien se comprometió**; `sin dueño` cuando
-  nadie se hizo cargo; y nada de expandir siglas. Al cambiar de modelo, revisar con una reunión real.
+  nadie se hizo cargo; y nada de expandir siglas. Desde el 09/10 además: cada línea tiene que poder
+  señalarse en la transcripción, cada cosa en una sola sección, preguntas solo si se hicieron y
+  nadie las contestó, nada de contraseñas, y QUIÉNES solo con personas. Al cambiar de modelo,
+  revisar con una reunión real.
 - **Progreso**: el campo `stage` de la sesión lo escribe quien trabaja y lo lee la ventana en su
   poll. Mismo canal que todo: un archivo.
 - **Inactividad**: el grabador guarda el último bloque cuyo **rms** supera `VOICE` (0.01) en

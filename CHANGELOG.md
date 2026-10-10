@@ -12,6 +12,25 @@ El detalle y el *por qué* de cada decisión están en los mensajes de commit (`
   dice qué canal y si era una grabación o el monitor del «¿Grabo?».
 - **Modo diagnóstico** (⚙, apagado por defecto): el log anota cada paso con su tiempo, y la
   ventana lo que tarde más de 0,3 s. ⚙ → «Abrir logs».
+- **Fotos en el resumen del proyecto**: `resumen/proyecto.md` cita las capturas que ilustran algo
+  (diagrama, arquitectura, pantalla) como `S003/E002` y el programa pone la imagen debajo.
+- **Elegir quién resume**: un modelo de Groq en ⚙ «Modelo para los resúmenes»
+  (`openai/gpt-oss-120b`) hace que resuma Groq aunque haya key de Gemini, que queda de relevo.
+  Vacío o `gemini-…` = resume Gemini.
+
+### Cambiado
+
+- **Acta nueva, más clara y más precisa**: título; EN RESUMEN (2–4 frases); DECIDIDO; ACCIONES
+  agrupadas por responsable y en infinitivo; BLOQUEOS Y PREGUNTAS; OTROS PUNTOS
+  (Propuesto/Descartado/Ya entregado); QUIÉNES al final. Una sección vacía no se escribe.
+  Reglas de precisión: cada línea se puede señalar en la transcripción; nada de preguntas
+  propias ni ya contestadas; cada cosa en una sola sección; las reglas que fija quien dirige van
+  como decididas; «Los demás», «Yo», empresas y tratamientos («Inge») no son personas; el lado
+  de cada uno solo si se dijo; **nunca contraseñas** (sale `[contraseña]`).
+- **La minuta va sin fotos**: cita las capturas; las imágenes viven en el resumen del proyecto.
+- **El resumen vuelve a Gemini** (09/10): probado con dos reuniones reales, `gpt-oss-120b` por
+  tramos copiaba contraseñas, inventaba preguntas y repetía cosas entre secciones aunque el
+  prompt lo prohíba; Gemini, de una pasada, no. gpt-oss queda de relevo.
 
 ### Corregido
 
@@ -24,6 +43,12 @@ El detalle y el *por qué* de cada decisión están en los mensajes de commit (`
 - **Participantes por OCR**: se unen los nombres cortados y el acta no lista uno por uno a
   quien solo salió en pantalla, ni títulos con pinta de nombre.
 - **Acta lenta con Gemini saturado**: con relevo, un reintento y pasa a Groq; tope de 3 min.
+  Groq no: su 429 por minuto se espera hasta 4 veces (antes pasaba a Gemini al 2º).
+- **Tramos cortados** en reuniones densas: tope de salida del tramo 2048 → 3072.
+- **Actas cortadas al cerrar**: si el widget se cierra resumiendo, la ventana retoma el acta.
+- **Resumen del proyecto**: un acta que no cabía se recortaba y se marcaba hecha; ahora va entera.
+- **Mover una sesión de proyecto** cambia su código (S001 → S002) también dentro de la minuta.
+- **Renombrar un hablante** cambia también el texto publicado, no solo los segmentos.
 
 ## [1.0005] — 2026-10-05
 
