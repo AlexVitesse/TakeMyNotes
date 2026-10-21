@@ -7,6 +7,10 @@ El detalle y el *por qué* de cada decisión están en los mensajes de commit (`
 
 ### Agregado
 
+- **Quién habla** (con «Leer la pantalla»): en Zoom, cada segundo se busca el mosaico con el
+  borde verde de «hablando» y se lee su nombre. Al transcribir, cada frase de «Los demás» toma el
+  nombre del que hablaba en ese momento. Los que hablaron entran a los participantes, y un nombre
+  que sale en menos del 25% de las muestras (un título de pantalla compartida) ya no.
 - **Capturas en WebP**: al publicarse, cada captura nueva pasa de PNG a WebP calidad 90, un
   cuarto del tamaño (28 MB → 7 MB medido en 61 capturas reales). El OCR se hace antes, sobre el
   PNG. Las ya publicadas como `.png` no se tocan.

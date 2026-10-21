@@ -86,5 +86,10 @@ como líneas `uia: …`.
 OCR de Windows (`Windows.Media.Ocr`) disponible en esta PC: es-MX, es-ES, en-US. Desde Python va
 por Windows PowerShell 5.1 (`ocr_png`), ~2 s por imagen contando el arranque.
 
-Con Zoom en «no», F4.3 (quién habla) no aplica a Zoom; los participantes salen solo por OCR (F4.4).
-F4.3 y F4.5 quedan esperando la medición en Teams y Meet.
+Por UIA, Zoom no dice quién habla. **Por imagen sí** (5.3, 21/10): el mosaico del que habla tiene un
+borde verde `(0, 255, 145)`. En las 61 capturas reales se encontró en 28, y el OCR del mosaico
+ampliado dio el nombre bien en todas, salvo una letra («Albertd»), que se corrige contra los nombres
+ya vistos. Teams y Meet: falta una captura con alguien hablando para medir su color.
+
+Preguntas en vivo (F4.5 → 5.5) ya no dependen de esto: van con Whisper sobre el audio que se graba.
+A mano: grabar con un video de YouTube sonando, Ctrl+Shift+P, «¿de qué hablaron hace un minuto?».

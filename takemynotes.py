@@ -2,7 +2,7 @@
 - Sin argumentos: widget flotante NATIVO (Tkinter, transparente, ligero). Graba y transcribe.
 - --window: ventana grande estilo Apple (pywebview). Lee la carpeta notas/. Se abre a demanda.
 Los dos procesos se comunican por archivos en notas/ (nada de llamadas entre hilos)."""
-import os, re, sys, json, time, wave, base64, ctypes, socket, logging, sqlite3, threading, datetime, subprocess
+import os, re, sys, json, difflib, time, wave, base64, ctypes, socket, logging, sqlite3, threading, datetime, subprocess
 from bisect import bisect_left, bisect_right
 from concurrent.futures import ThreadPoolExecutor
 from ctypes import wintypes
@@ -322,7 +322,12 @@ def migrate_app_dir():
 
 
 def grab_png(path, hwnd=None):
-    """Captura de todo el escritorio a PNG (o solo de la ventana `hwnd`). all_screens: con dos
+    """Captura de todo el escritorio a PNG (o solo de la ventana `hwnd`)."""
+    grab_image(hwnd).save(path)
+
+
+def grab_image(hwnd=None):
+    """Captura de todo el escritorio (o solo de la ventana `hwnd`), en memoria. all_screens: con dos
     monitores el default agarra solo el primario. El contexto de DPI se pone y se saca en este
     mismo hilo porque el proceso del widget a propósito NO es DPI-aware (ver set_dpi_aware): sin
     esto Windows le miente el tamaño de la pantalla y la captura sale escalada y borrosa."""
@@ -343,7 +348,7 @@ def grab_png(path, hwnd=None):
                 raise ValueError("ventana minimizada")
             vx, vy = u.GetSystemMetrics(76), u.GetSystemMetrics(77)   # origen del escritorio
             im = im.crop((r.left - vx, r.top - vy, r.right - vx, r.bottom - vy))
-        im.save(path)
+        return im
     finally:
         if old:
             u.SetThreadDpiAwarenessContext(old)
@@ -541,6 +546,97 @@ def names_in(lines):
                                       and w.replace("-", "").isalpha() for w in ws)
                 and not {w.lower() for w in ws} & UI_WORDS):
             out.append(" ".join(ws))
+    return out
+
+
+# 5.3: el borde con que la app de reunión marca al que habla. Zoom medido el 21/10: verde puro,
+# en 28 de 61 capturas reales, todas con el nombre bien.
+# ponytail: por color. Teams y Meet sin medir: una captura con alguien hablando alcanza para
+# agregar el suyo. Si una app cambia de tema, agregar el color nuevo.
+SPEAKING_RGB = [(0, 255, 145)]            # Zoom
+SPEAKING_TOL = 60                         # suma de las diferencias por canal
+TILE_MIN = (60, 40)                       # un mosaico más chico que esto no es un mosaico
+
+
+def _longest_run(row):
+    """(inicio, largo) de la racha de True más larga de una fila."""
+    d = np.diff(np.concatenate(([0], row.astype(np.int8), [0])))
+    s, e = np.nonzero(d == 1)[0], np.nonzero(d == -1)[0]
+    if not len(s):
+        return 0, 0
+    i = (e - s).argmax()
+    return int(s[i]), int(e[i] - s[i])
+
+
+def speaking_rect(a):
+    """El mosaico con el borde de «hablando» en la imagen `a` (array RGB) -> (x, y, w, h) o None.
+    Busca dos líneas horizontales largas del color, una arriba de la otra y del mismo ancho, con
+    los costados también del color: así el escudo verde de seguridad de Zoom no cuenta."""
+    for color in SPEAKING_RGB:
+        m = np.abs(a.astype(np.int16) - color).sum(2) < SPEAKING_TOL
+        rows = [(int(y), *_longest_run(m[y])) for y in np.nonzero(m.sum(1) >= TILE_MIN[0])[0]]
+        rows = [r for r in rows if r[2] >= TILE_MIN[0]]
+        for i, (y0, x0, n0) in enumerate(rows):
+            for y1, x1, n1 in reversed(rows[i + 1:]):
+                if (y1 - y0 >= TILE_MIN[1] and abs(x1 - x0) <= 4 and abs(n1 - n0) <= 8
+                        and m[y0:y1, x0:x0 + 5].any(1).mean() > .8
+                        and m[y0:y1, x0 + n0 - 5:x0 + n0].any(1).mean() > .8
+                        and m[y0 + 6:y1 - 6, x0 + 6:x0 + n0 - 6].mean() < .5):   # borde, no bloque
+                    return x0, y0, n0, y1 - y0 + 1
+    return None
+
+
+def tile_name(im, rect):
+    """El nombre escrito en el mosaico: OCR del tercio de abajo, ampliado al doble (entero, el
+    OCR de la pantalla completa se saltaba nombres). -> '' si no se pudo leer."""
+    x, y, w, h = rect
+    crop = im.crop((x, y + h * 2 // 3, x + w, y + h))
+    p = os.path.join(NOTAS, f"_tile_{os.getpid()}.png")
+    try:
+        crop.resize((crop.width * 2, crop.height * 2)).save(p)
+        lines = ocr_png(p)
+    finally:
+        try:
+            os.remove(p)
+        except OSError:
+            pass
+    return clean_tile_name(lines)
+
+
+def clean_tile_name(lines):
+    """Líneas de OCR de la etiqueta de un mosaico -> el nombre. El icono de micrófono cortado
+    se lee como «%»; «Felipe's screen» es la pantalla compartida, no el mosaico."""
+    out = []
+    for x in lines:
+        x = re.sub(r"^\W+|[’']s\s+scre.*$|\(.*?\)", "", x).strip()
+        if 2 <= len(x) <= 40 and sum(c.isalpha() for c in x) >= 2:
+            out.append(x)
+    return max(out, key=lambda x: sum(c.isalpha() for c in x), default="")
+
+
+def name_speakers(segs, speakers, me):
+    """5.4: cada segmento de «Los demás» toma el nombre que más se solapa con él en la línea de
+    tiempo `speakers` [(offset, nombre)], si cubre al menos el 30% del segmento. Quien graba no:
+    su voz no sale por la PC, y si su mosaico se marcó es un retraso del borde. -> segmentos"""
+    pts = sorted((float(t), n) for t, n in speakers or [])
+    if not pts:
+        return segs
+    spans = [(t, pts[i + 1][0] if i + 1 < len(pts) else float("inf"), n)
+             for i, (t, n) in enumerate(pts) if n]
+    yo = _fold(me).split()[:1]
+    out = []
+    for t, lbl, x, *e in segs:
+        if lbl == THEM_LABEL:
+            fin = max(e[0] if e else t, t + 0.1)
+            tot = {}
+            for a, b, n in spans:
+                o = min(fin, b) - max(t, a)
+                if o > 0:
+                    tot[n] = tot.get(n, 0) + o
+            n = max(tot, key=tot.get, default="")
+            if n and tot[n] >= 0.3 * (fin - t) and _fold(n).split()[:1] != yo:
+                lbl = n
+        out.append((t, lbl, x, *e))
     return out
 
 
@@ -2063,6 +2159,7 @@ def _do_transcription(sid):
                         if lbl != me or len(x.split()) >= 6]
                 warn.append("el micrófono captó el audio de la PC, así que no se pudieron "
                             "separar los hablantes (usá auriculares)")
+            segs = name_speakers(segs, s.get("speakers"), me)   # 5.4: «Los demás» -> quién
         upd["segments"], upd["asr"] = seg_dicts(segs), ASR
         upd["turns"] = dialog_turns(segs)      # con tiempo: la ventana sincroniza el audio
         upd["transcript"] = format_dialog(segs)   # plano: es lo que se indexa y lo que va a Groq
@@ -2983,6 +3080,7 @@ class Widget:
         self.rec_samples = 0
         self._sampling = False
         self._probed = False          # ya se corrió la sonda de UIA en esta grabación (5.0)
+        self.rec_speakers = []        # [(offset, nombre)] cada vez que cambia quién habla (5.3)
         self._tip = self._tip_tag = self._tip_job = None
         self._read_theme()
         self._draw()
@@ -3825,6 +3923,9 @@ class Widget:
             m = meeting_now() if self._screen else None
             self.rec_meeting = m[1] if m else ""
             self.rec_people.clear(); self.rec_samples = 0; self._probed = False
+            self.rec_speakers = []
+            if self._screen:
+                threading.Thread(target=self._speakers, args=(self.rec_id,), daemon=True).start()
             log.debug("grabar %s · proyecto %r · reunión %r", self.rec_id,
                       self.rec_project or "Bandeja", self.rec_meeting)
             self.label = self.idle = ""; self._draw()
@@ -3848,13 +3949,54 @@ class Widget:
     def _extra(self):
         """Lo que la lectura de pantalla supo de la reunión: va a la sesión al guardarla."""
         out = {"meeting": self.rec_meeting} if self.rec_meeting else {}
-        # un nombre que salió en una sola muestra de muchas suele ser ruido del OCR
-        gente = [n for n, c in self.rec_people.most_common(20) if c >= 2 or self.rec_samples <= 2]
+        # un nombre que salió en pocas muestras de muchas suele ser ruido del OCR: un título de
+        # la pantalla compartida («Tablero Principal») sale un rato, un mosaico toda la reunión
+        gente = [n for n, c in self.rec_people.most_common(20)
+                 if c >= max(2, self.rec_samples / 4) or self.rec_samples <= 2]
         # el OCR corta el final según el ancho del mosaico: «Eric Vaiqu» es «Eric Vaiquez»
         gente = [n for n in gente if not any(m != n and m.startswith(n) for m in gente)]
+        # los que hablaron se leyeron de cerca (tile_name): estuvieron, y bien escritos
+        hablaron = list(dict.fromkeys(n for _, n in self.rec_speakers if n))
+        gente = hablaron + [n for n in gente if not any(_fold(h).startswith(_fold(n))
+                                                        for h in hablaron)]
         if gente:
             out["participants"] = gente
+        if hablaron:
+            out["speakers"] = [[round(t, 1), n] for t, n in self.rec_speakers]
         return out
+
+    def _speakers(self, sid):
+        """5.3: mientras se graba `sid`, cada ~1 s, qué mosaico tiene el borde de «hablando» en
+        la ventana de la reunión. Solo se pasa OCR cuando el borde está en un lugar nuevo, así
+        que casi siempre son ~100 ms de numpy. Anota un punto solo cuando cambia quién habla.
+        # ponytail: el nombre se recuerda por posición del mosaico 60 s; si la app reordena los
+        # mosaicos en ese rato, el nombre puede salir corrido hasta el siguiente OCR."""
+        cache, last = {}, None
+        while self.recording and self.rec_id == sid:
+            time.sleep(1)
+            m = meeting_now()
+            if self.pause_t0 or not m:
+                continue
+            t = self._elapsed()
+            try:
+                im = grab_image(m[0]).convert("RGB")
+                r = speaking_rect(np.asarray(im))
+            except Exception:                 # minimizada, o se cerró justo ahora
+                continue
+            name = ""
+            if r:
+                k = tuple(v // 8 for v in r)
+                if k not in cache or time.time() - cache[k][1] > 60:
+                    n = tile_name(im, r)
+                    vistos = [v for v, _ in cache.values() if v]
+                    # el OCR a veces erra una letra («Juan Albertd Ruiz»): es el mismo de antes
+                    n = (difflib.get_close_matches(n, vistos, 1, .85) or [n])[0] if n else n
+                    cache[k] = (n, time.time())
+                name = cache[k][0]
+            if name != last and self.rec_id == sid:
+                last = name
+                self.rec_speakers.append((t, name))
+                log.debug("hablando: %r (%.0f s)", name, t)
 
     def _finish(self, rec, sid, notes="", idle_stop=False, events=(), project="", extra=None):
         """En un hilo de fondo: el botón de grabar queda libre desde ya, así que se puede arrancar
@@ -5732,6 +5874,50 @@ def selftest():
     w.rec_people.update(["Eric Vazquez", "Eric Vazquez"])    # el mismo, leído entero
     assert w._extra()["participants"] == ["Ana Ruiz", "Eric Vazquez"]
     w.rec_people.clear(); w.rec_meeting = ""; assert w._extra() == {}
+    w.rec_people.update(["Tablero Principal"] * 2 + ["Ana Ruiz"] * 9); w.rec_samples = 10
+    assert w._extra()["participants"] == ["Ana Ruiz"], "2 de 10 muestras es una pantalla compartida"
+    w.rec_people.clear()
+    # 5.3: el mosaico con el borde de «hablando» (verde de Zoom), y su nombre
+    from PIL import Image as _I, ImageDraw as _D, ImageFont as _F
+    pant = _I.new("RGB", (800, 450), (20, 20, 22)); dib = _D.Draw(pant)
+    dib.rectangle((700, 10, 720, 30), fill=SPEAKING_RGB[0])          # el escudo de seguridad
+    dib.rectangle((100, 60, 400, 230), outline=SPEAKING_RGB[0], width=3)
+    dib.rectangle((110, 190, 330, 222), fill=(40, 40, 44))
+    dib.text((114, 190), "% Sophia Martínez", fill="white", font=_F.truetype("segoeui.ttf", 22))
+    assert speaking_rect(np.asarray(pant)) == (100, 60, 301, 171), speaking_rect(np.asarray(pant))
+    assert tile_name(pant, (100, 60, 301, 171)) == "Sophia Martínez"
+    lleno = _I.new("RGB", (400, 300)); _D.Draw(lleno).rectangle((50, 50, 300, 200), fill=SPEAKING_RGB[0])
+    assert speaking_rect(np.asarray(lleno)) is None, "un bloque verde no es un mosaico"
+    assert speaking_rect(np.zeros((300, 400, 3), np.uint8)) is None
+    assert clean_tile_name(["Ox", "Felipe Antonio's screen", "Juan Alberto Ruiz"]) == "Juan Alberto Ruiz"
+    assert clean_tile_name(["%", ""]) == ""
+    # 5.4: «Los demás» toma el nombre del que hablaba; quien graba y lo poco solapado no
+    hab = [(0, "Ana Ruiz"), (10, ""), (20, "Eric Vazquez"), (30, "Juan Ruiz")]
+    out = name_speakers([(1, THEM_LABEL, "a", 8), (2, "Eric", "b", 3), (12, THEM_LABEL, "c", 15),
+                         (21, THEM_LABEL, "d", 25), (28, THEM_LABEL, "e", 40), (9, THEM_LABEL, "f", 19)],
+                        hab, "Eric")
+    assert [x[1] for x in out] == ["Ana Ruiz", "Eric", THEM_LABEL, THEM_LABEL, "Juan Ruiz",
+                                   THEM_LABEL], out
+    assert name_speakers([(1, THEM_LABEL, "a")], [], "Yo") == [(1, THEM_LABEL, "a")]
+    w.rec_speakers = [(3.0, "Ana Ruiz"), (9.0, ""), (12.0, "Juan Alberto Ruiz")]
+    w.rec_people.update(["Juan Alberto", "Juan Alberto", "Pedro Paz", "Pedro Paz"]); w.rec_samples = 2
+    assert w._extra() == {"participants": ["Ana Ruiz", "Juan Alberto Ruiz", "Pedro Paz"],
+                          "speakers": [[3.0, "Ana Ruiz"], [9.0, ""], [12.0, "Juan Alberto Ruiz"]]}
+    w.rec_speakers = []; w.rec_people.clear(); w.rec_samples = 0
+    real_grab, real_mn = globals()["grab_image"], globals()["meeting_now"]      # el hilo entero
+    globals()["grab_image"], globals()["meeting_now"] = (lambda h=None: pant), (lambda: (1, "z"))
+    rec_, rid_, t0_ = w.recording, w.rec_id, w.t0
+    w.recording, w.rec_id, w.t0, w.pause_t0 = True, "spk", time.time() - 5, 0
+    hilo = threading.Thread(target=w._speakers, args=("spk",)); hilo.start()
+    for _ in range(100):
+        if w.rec_speakers:
+            break
+        time.sleep(0.1)
+    w.recording = False; hilo.join(10)
+    assert [n for _, n in w.rec_speakers] == ["Sophia Martínez"] and w.rec_speakers[0][0] >= 5, \
+        w.rec_speakers
+    globals()["grab_image"], globals()["meeting_now"] = real_grab, real_mn
+    w.recording, w.rec_id, w.t0, w.rec_speakers = rec_, rid_, t0_, []
     assert "PARTICIPANTES EN PANTALLA: Eric Vazqu, Ana Ruiz" in cuando(
         {"id": "20260930_101500", "participants": ["Eric Vazqu", "Ana Ruiz"]})
     # 5.5: preguntas en vivo. El .wav a medio escribir se lee, y cada pregunta sube solo lo nuevo
