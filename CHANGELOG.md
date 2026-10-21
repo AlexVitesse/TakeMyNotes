@@ -3,7 +3,10 @@
 Formato: [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/).
 El detalle y el *por qué* de cada decisión están en los mensajes de commit (`git log`).
 
-## [Unreleased]
+## [1.0006] — 2026-10-21
+
+Fase 5 (`docs/plan-2026-10-21.md`): quién habla en Zoom, preguntas en vivo y capturas en
+WebP. Incluye también lo hecho entre el 08 y el 10/10 (logs con la causa, diagnóstico, actas).
 
 ### Agregado
 
@@ -14,7 +17,7 @@ El detalle y el *por qué* de cada decisión están en los mensajes de commit (`
 - **Capturas en WebP**: al publicarse, cada captura nueva pasa de PNG a WebP calidad 90, un
   cuarto del tamaño (28 MB → 7 MB medido en 61 capturas reales). El OCR se hace antes, sobre el
   PNG. Las ya publicadas como `.png` no se tocan.
-- **Preguntas en vivo** (Ctrl+Shift+P o la bandeja, mientras se graba): la respuesta sale
+- **Preguntas en vivo** (Ctrl+Alt+P o la bandeja, mientras se graba): la respuesta sale
   de los últimos 10 minutos, transcritos con el mismo Whisper a medida que se pregunta, y de
   las actas anteriores del proyecto. La ventana no sale al compartir pantalla.
 - **Sonda de UIA en modo diagnóstico**: con «Leer la pantalla» activada, al minuto de detectar la

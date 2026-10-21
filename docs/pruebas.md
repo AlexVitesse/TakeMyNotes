@@ -92,4 +92,4 @@ ampliado dio el nombre bien en todas, salvo una letra («Albertd»), que se corr
 ya vistos. Teams y Meet: falta una captura con alguien hablando para medir su color.
 
 Preguntas en vivo (F4.5 → 5.5) ya no dependen de esto: van con Whisper sobre el audio que se graba.
-A mano: grabar con un video de YouTube sonando, Ctrl+Shift+P, «¿de qué hablaron hace un minuto?».
+A mano: grabar con un video de YouTube sonando, Ctrl+Alt+P, «¿de qué hablaron hace un minuto?».

@@ -44,11 +44,12 @@ estorba y abre la ventana grande solo cuando la necesitas. Todo queda en tu disc
 - **Sigue al audio de Windows**: si conectas audífonos a mitad de la reunión, la grabación se pasa a ellos.
 - **Cortar tu micro** o **pausar** sin parar la grabación.
 - **Nivel de audio en vivo** por canal, y aviso si uno lleva un minuto sin señal.
-- **Capturas de pantalla** de todos los monitores, colgadas de la sesión.
+- **Capturas de pantalla** de todos los monitores, colgadas de la sesión. Se publican en WebP
+  (un cuarto del PNG); el OCR se hace antes, sobre el original.
 - **Invisible al compartir pantalla**: el widget no sale en Zoom, Meet, Teams, grabadores ni en Win+Shift+S; solo lo ves tú.
 - **Notas manuales en vivo** que la IA fusiona con la transcripción.
 - **Ctrl+Shift+R** graba y detiene desde cualquier app.
-- **Ctrl+Shift+P**, grabando, abre «Pregunta…»: contesta sobre los últimos 10 minutos de la
+- **Ctrl+Alt+P**, grabando, abre «Pregunta…»: contesta sobre los últimos 10 minutos de la
   reunión y las actas anteriores del mismo proyecto. Transcribe solo el audio nuevo desde la
   pregunta anterior (Whisper de Groq) y contesta con el chat de Groq. También desde la bandeja.
 - **¿Grabo?**: si hablas 20 s (o hablan los dos lados de una llamada) sin grabar, el notch te lo pregunta.
@@ -57,6 +58,9 @@ estorba y abre la ventana grande solo cuando la necesitas. Todo queda en tu disc
 - **Lee la pantalla de la reunión** (opcional, apagado por defecto): detecta Zoom, Meet o Teams y
   pregunta *¿Grabo?* apenas empieza, toma el nombre de la reunión como título y lee los nombres de
   los participantes en pantalla para el acta.
+- **Quién habla** (con la lectura de pantalla, por ahora **solo Zoom**): el mosaico del que habla
+  tiene un borde verde; la app lo busca cada segundo y lee el nombre de ese mosaico. Al
+  transcribir, cada frase de «Los demás» lleva el nombre de quien hablaba.
 - **Aviso de inactividad**: 5 min sin voz → *¿seguir?*; 2 min más → detiene y transcribe.
 - **Grabar la siguiente** mientras la anterior se transcribe.
 
@@ -297,6 +301,11 @@ tiempo: grabar y detener, capturas, cada trozo de Whisper, cada llamada al model
 lo que la ventana tarde más de 0,3 s (lista, búsqueda, abrir una sesión). Sirve para encontrar
 dónde se va el tiempo cuando algo se siente lento; después conviene apagarlo.
 
+Con la lectura de pantalla, el modo diagnóstico anota además lo que sirve para medir una app de
+reuniones nueva: `reunión en pantalla: '…'` (el nombre detectado), `participantes en pantalla`,
+`hablando: '…'` cada vez que cambia el borde, y una vez por grabación, al minuto, la **sonda de
+UIA** (`uia: …`): lo que la ventana de la reunión expone a un lector de pantalla durante ~90 s.
+
 `chat_model` existe porque los catálogos cambian sin avisar —Groq retiró `llama-3.3-70b-versatile`
 de un día para otro— y porque **la cuota gratuita de Gemini es por modelo**: agotado
 `gemini-3.7-flash` se sigue con `gemini-3.5-flash` cambiando una palabra. Si el nombre no empieza
@@ -322,8 +331,11 @@ por día (con facturación activada no entrena).
 - **Leer la pantalla de la reunión** (`screen_read`, apagado por defecto) lee lo que muestran
   otras apps: los títulos de las ventanas para detectar la reunión, y el **OCR de Windows**
   (local, sin internet) sobre tus capturas y, cada 60 s mientras grabas, sobre la ventana de la
-  reunión para sacar los nombres. Guarda solo texto: la imagen de esa muestra se borra al
-  leerla. Ese texto sí viaja al modelo con el acta y la minuta.
+  reunión para sacar los nombres. Para **quién habla**, mira la ventana cada segundo en memoria
+  (no la guarda) y le pasa OCR solo al mosaico marcado. Guarda solo texto: nombres y en qué
+  segundo cambió el que habla. Ese texto sí viaja al modelo con el acta y la minuta.
+- **Preguntas en vivo** (Ctrl+Alt+P): suben a Groq los últimos minutos del audio que se está
+  grabando (Whisper) y el texto al chat de Groq, igual que la transcripción final.
 - **Grabar sin consentimiento** no es legal en varias jurisdicciones. Avisa.
 
 ## 📂 Estructura
@@ -506,8 +518,13 @@ entre hilos → sin cuelgues):
 
 ### Limitaciones conocidas
 
-- **No distingue entre varios remotos**: solo separa "Yo" (tu micro) vs "Los demás" (audio del
-  sistema). La diarización por persona requiere `pyannote`, descartado por peso.
+- **Quién habla solo en Zoom**: sale del borde verde del mosaico. En Teams y Meet falta medir su
+  color (una captura con alguien hablando alcanza; va en `SPEAKING_RGB`). Sin borde visible
+  (pantalla compartida a pantalla completa, ventana minimizada o tapada) vuelve a «Los demás». En
+  reuniones de sala a sala el nombre es el de la sala. La diarización por audio requiere
+  `pyannote`, descartado por peso.
+- **Preguntas en vivo gastan cuota de Groq**: la primera sube hasta 10 min por canal (~1200 s de
+  audio de las 7200 por hora del plan gratis); las siguientes, solo lo nuevo.
 - **El filtro de eco compara texto, no audio**: si Whisper transcribe la misma frase distinta en
   cada canal, la copia sobrevive. Cuando descarta el canal del micro entero se pierde lo poco que
   hayas dicho (en la prueba: 59 de 7752 palabras). **Con auriculares no existe el problema.**
@@ -521,7 +538,7 @@ entre hilos → sin cuelgues):
 - **Los tildes de acciones son posiciones en el acta**: al rehacer el acta se pierden.
 - **Las notas con hora usan la hora del reloj**: si pausaste la grabación, las notas posteriores se
   corren lo que duró la pausa.
-- **Sin streaming** de texto. El atajo global (**Ctrl+Shift+R**) es fijo: si otra app lo tiene tomado, no hay atajo (queda en el log). Le gana al «recargar» de los navegadores.
+- **Sin streaming** de texto. Los atajos globales (**Ctrl+Shift+R** y **Ctrl+Alt+P**) son fijos: si otra app tiene uno tomado, ese no anda (queda en el log). Ctrl+Shift+R le gana al «recargar» de los navegadores.
 - La librería relee solo los JSON que cambiaron, pero Pendientes y la búsqueda sí los abren: bien para cientos de sesiones, no para miles.
 
 ### Decisiones

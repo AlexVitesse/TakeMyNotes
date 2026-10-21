@@ -2916,7 +2916,8 @@ DARK = {"pill": "#000000", "edge": "#2e2e2e", "ink": "#f5f5f7", "dim": "#a1a1a6"
         "icon": "#e5e5ea", "warn": "#ff9f0a"}
 NOSIGNAL = 60             # s grabando sin voz en un canal desde el arranque => avisar en vivo
 HOTKEY = (0x0002 | 0x0004 | 0x4000, ord("R"))   # Ctrl+Shift+R (MOD_CONTROL|SHIFT|NOREPEAT)
-HOTKEY_ASK = (HOTKEY[0], ord("P"))               # Ctrl+Shift+P: pregunta en vivo (5.5)
+HOTKEY_ASK = (0x0002 | 0x0001 | 0x4000, ord("P"))  # Ctrl+Alt+P: pregunta en vivo (5.5). Ctrl+Shift+P
+#                                                 no: es la paleta de VS Code y la ventana privada
 TIPS = {"rec": "Grabar / detener (Ctrl+Shift+R)", "mic": "Cortar mi micrófono",
         "shot": "Captura de pantalla", "pause": "Pausar", "note": "Notas de la sesión",
         "gear": "Configuración", "expand": "Abrir la ventana", "quit": "Cerrar",
@@ -3060,7 +3061,7 @@ class Widget:
         self._shown = None            # lo último dibujado, para repintar solo si cambió
         self._pressed = None          # tag apretado: se dibuja hundido hasta que suelten
         self._hot = False             # se apretó el atajo global (lo levanta otro hilo)
-        self._hot_ask = False         # Ctrl+Shift+P: abrir «Pregunta…» (5.5)
+        self._hot_ask = False         # Ctrl+Alt+P: abrir «Pregunta…» (5.5)
         self.live = None              # LiveTranscript de la grabación en curso
         self.ask_win = self.ask_box = self.ask_out = None
         self._ask_reply = None        # la respuesta que dejó el hilo; la escribe _loop
@@ -3122,7 +3123,7 @@ class Widget:
         # hacerlo configurable cuando alguien lo pida."""
         u = ctypes.windll.user32
         ok = [u.RegisterHotKey(None, i, *k) for i, k in ((1, HOTKEY), (2, HOTKEY_ASK))]
-        for k, bien in zip(("Ctrl+Shift+R", "Ctrl+Shift+P"), ok):
+        for k, bien in zip(("Ctrl+Shift+R", "Ctrl+Alt+P"), ok):
             if not bien:
                 log.warning("el atajo global %s ya lo usa otra app", k)
         if not any(ok):
@@ -3155,7 +3156,7 @@ class Widget:
             pystray.MenuItem(lambda _: "Detener" if self.recording else "Grabar", ask("rec")),
             # se elige ANTES de grabar; cambiarlo a mitad no mueve la sesión en curso
             pystray.MenuItem("Proyecto activo", pystray.Menu(projs)),
-            pystray.MenuItem("Preguntar… (Ctrl+Shift+P)", ask("ask")),
+            pystray.MenuItem("Preguntar… (Ctrl+Alt+P)", ask("ask")),
             pystray.MenuItem("Abrir sesiones", lambda *_: launch_window()),
             pystray.MenuItem("Salir", ask("quit")))
         return pystray.Icon("TakeMyNotes", Image.open(res("ui/icon.ico")), "TakeMyNotes", menu)
