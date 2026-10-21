@@ -7,6 +7,9 @@ El detalle y el *por qué* de cada decisión están en los mensajes de commit (`
 
 ### Agregado
 
+- **Preguntas en vivo** (Ctrl+Shift+P o la bandeja, mientras se graba): la respuesta sale
+  de los últimos 10 minutos, transcritos con el mismo Whisper a medida que se pregunta, y de
+  las actas anteriores del proyecto. La ventana no sale al compartir pantalla.
 - **Sonda de UIA en modo diagnóstico**: con «Leer la pantalla» activada, al minuto de detectar la
   reunión la app anota en el log (`uia: …`) lo que expone su ventana. Reemplaza
   `tools/poc_pantalla.ps1`, que había que correr a mano.

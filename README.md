@@ -48,6 +48,9 @@ estorba y abre la ventana grande solo cuando la necesitas. Todo queda en tu disc
 - **Invisible al compartir pantalla**: el widget no sale en Zoom, Meet, Teams, grabadores ni en Win+Shift+S; solo lo ves tú.
 - **Notas manuales en vivo** que la IA fusiona con la transcripción.
 - **Ctrl+Shift+R** graba y detiene desde cualquier app.
+- **Ctrl+Shift+P**, grabando, abre «Pregunta…»: contesta sobre los últimos 10 minutos de la
+  reunión y las actas anteriores del mismo proyecto. Transcribe solo el audio nuevo desde la
+  pregunta anterior (Whisper de Groq) y contesta con el chat de Groq. También desde la bandeja.
 - **¿Grabo?**: si hablas 20 s (o hablan los dos lados de una llamada) sin grabar, el notch te lo pregunta.
 - **Icono en la bandeja**: mostrar u ocultar el widget, grabar, abrir las sesiones y salir.
 - **Portable**: el primer arranque crea los accesos del Escritorio y de Inicio («Iniciar con Windows» en Configuración). **Para actualizarlo, pon el .exe nuevo en la misma carpeta**: las notas viven en el `notas/` de al lado.

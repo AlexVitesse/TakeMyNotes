@@ -1907,6 +1907,80 @@ def name_session(client, transcript):
 MIC_LABEL, THEM_LABEL = "Yo", "Los demás"
 
 
+# ---------- preguntas en vivo (5.5, docs/plan-2026-10-21.md) ----------
+LIVE_SECS = 600           # lo que ve una pregunta de la reunión en curso: los últimos 10 min
+
+
+def wav_tail(path, start):
+    """Muestras (float32) de un .wav que SE ESTÁ escribiendo, desde la muestra `start`. Se lee
+    por tamaño y no por la cabecera: esa la termina de escribir wave al cerrar. Lo último puede
+    faltar (lo que todavía está en el buffer del Recorder): son milisegundos."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(44 + 2 * start)          # 44: la cabecera PCM que escribe wave
+            b = f.read()
+    except OSError:
+        return np.zeros(0, "float32")
+    return np.frombuffer(b[:len(b) // 2 * 2], "<i2").astype("float32") / 32767.0
+
+
+class LiveTranscript:
+    """Lo que se lleva dicho en la grabación en curso, transcrito con el mismo Whisper que la
+    final a medida que se pregunta. Cada pregunta sube solo el audio nuevo desde la anterior, y
+    la primera, como mucho los últimos LIVE_SECS: la cuota de Groq es de audio por hora. Se
+    descarta al detener; la transcripción buena se hace como siempre, de los canales enteros."""
+    def __init__(self, sid, me):
+        self.sid, self.me = sid, me
+        self.pos = {"mic": 0, "loop": 0}  # muestras ya transcritas de cada canal
+        self.segs = []
+        self.lock = threading.Lock()      # dos preguntas seguidas no suben lo mismo dos veces
+
+    def update(self, client):
+        with self.lock:
+            for which, lbl in (("mic", self.me), ("loop", THEM_LABEL)):
+                raw = wav_tail(chan_path(self.sid, which), self.pos[which])
+                fin = self.pos[which] + len(raw)
+                raw = raw[-LIVE_SECS * SR:]
+                if len(raw) >= SR:            # menos de 1 s nuevo: nada que valga un request
+                    base = (fin - len(raw)) / SR
+                    self.segs += [(base + t, l, x, base + e)
+                                  for t, l, x, e in transcribe_channel(client, [raw], lbl)]
+                    self.pos[which] = fin
+
+    def text(self):
+        """Los últimos LIVE_SECS como diálogo, sin el eco del micro (headset sin auriculares)."""
+        segs = drop_echo(self.segs, self.me)[0]
+        hasta = max((s[0] for s in segs), default=0)
+        return format_dialog([s for s in segs if s[0] >= hasta - LIVE_SECS])
+
+
+def live_question(live, project, q, st=None):
+    """La respuesta a una pregunta hecha mientras se graba: los últimos minutos de esta reunión
+    y las actas anteriores del MISMO proyecto que hablan de lo preguntado («¿qué dijimos en
+    enero?»). Va al chat de Groq si hay key: la cuota de Gemini (20 por día) es para las actas."""
+    st = st if st is not None else load_settings()
+    if not st.get("key"):
+        raise RuntimeError("Falta la API key de Groq (Configuración).")
+    live.update(Groq(api_key=st["key"], max_retries=2))
+    previas = []
+    words = [w for w in re.findall(r"\w+", q) if len(w) > 3]
+    for sid, _ in (related_index(words, {live.sid}) if project and words else []):
+        try:
+            o = load_session(sid)
+        except Exception:
+            continue
+        if o.get("project") == project and o.get("summary"):
+            previas.append(f"### {session_start(sid):%d/%m/%Y} · {o.get('name') or 'Sin título'}\n"
+                           f"{o['summary'][:1500]}")
+        if len(previas) == 3:
+            break
+    texto = "REUNIÓN EN CURSO (lo último que se dijo):\n" + (live.text() or "(todavía nada)")
+    if previas:
+        texto += "\n\nACTAS ANTERIORES DEL MISMO PROYECTO:\n" + "\n\n".join(previas)
+    elegido = st.get("chat_model") if es_de_groq(st.get("chat_model")) else ""
+    return ask_text(chat_client(dict(st, gemini_key="", chat_model=elegido)), texto, q)
+
+
 _TX_LOCK = threading.Lock()
 
 
@@ -2718,6 +2792,7 @@ DARK = {"pill": "#000000", "edge": "#2e2e2e", "ink": "#f5f5f7", "dim": "#a1a1a6"
         "icon": "#e5e5ea", "warn": "#ff9f0a"}
 NOSIGNAL = 60             # s grabando sin voz en un canal desde el arranque => avisar en vivo
 HOTKEY = (0x0002 | 0x0004 | 0x4000, ord("R"))   # Ctrl+Shift+R (MOD_CONTROL|SHIFT|NOREPEAT)
+HOTKEY_ASK = (HOTKEY[0], ord("P"))               # Ctrl+Shift+P: pregunta en vivo (5.5)
 TIPS = {"rec": "Grabar / detener (Ctrl+Shift+R)", "mic": "Cortar mi micrófono",
         "shot": "Captura de pantalla", "pause": "Pausar", "note": "Notas de la sesión",
         "gear": "Configuración", "expand": "Abrir la ventana", "quit": "Cerrar",
@@ -2861,6 +2936,10 @@ class Widget:
         self._shown = None            # lo último dibujado, para repintar solo si cambió
         self._pressed = None          # tag apretado: se dibuja hundido hasta que suelten
         self._hot = False             # se apretó el atajo global (lo levanta otro hilo)
+        self._hot_ask = False         # Ctrl+Shift+P: abrir «Pregunta…» (5.5)
+        self.live = None              # LiveTranscript de la grabación en curso
+        self.ask_win = self.ask_box = self.ask_out = None
+        self._ask_reply = None        # la respuesta que dejó el hilo; la escribe _loop
         self._tray_ask = None         # pedido del icono de la bandeja (lo deja su hilo)
         self._tray_rec = None         # recording que muestra el menú de la bandeja (ver _loop)
         self._active = None           # proyecto activo (settings.json), lo lee _read_theme
@@ -2917,12 +2996,19 @@ class Widget:
         # ponytail: atajo fijo. Si otra app lo tiene tomado, no hay atajo (queda en el log);
         # hacerlo configurable cuando alguien lo pida."""
         u = ctypes.windll.user32
-        if not u.RegisterHotKey(None, 1, HOTKEY[0], HOTKEY[1]):
-            return log.warning("el atajo global ya lo usa otra app")
+        ok = [u.RegisterHotKey(None, i, *k) for i, k in ((1, HOTKEY), (2, HOTKEY_ASK))]
+        for k, bien in zip(("Ctrl+Shift+R", "Ctrl+Shift+P"), ok):
+            if not bien:
+                log.warning("el atajo global %s ya lo usa otra app", k)
+        if not any(ok):
+            return
         msg = wintypes.MSG()
         while u.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
-            if msg.message == 0x0312:                           # WM_HOTKEY
-                self._hot = True
+            if msg.message == 0x0312:                           # WM_HOTKEY; wParam = cuál
+                if msg.wParam == 2:
+                    self._hot_ask = True
+                else:
+                    self._hot = True
 
     # --- bandeja ---
     def _tray(self):
@@ -2944,6 +3030,7 @@ class Widget:
             pystray.MenuItem(lambda _: "Detener" if self.recording else "Grabar", ask("rec")),
             # se elige ANTES de grabar; cambiarlo a mitad no mueve la sesión en curso
             pystray.MenuItem("Proyecto activo", pystray.Menu(projs)),
+            pystray.MenuItem("Preguntar… (Ctrl+Shift+P)", ask("ask")),
             pystray.MenuItem("Abrir sesiones", lambda *_: launch_window()),
             pystray.MenuItem("Salir", ask("quit")))
         return pystray.Icon("TakeMyNotes", Image.open(res("ui/icon.ico")), "TakeMyNotes", menu)
@@ -2956,6 +3043,8 @@ class Widget:
             self.root.withdraw() if self.root.winfo_viewable() else self._show()
         elif a == "rec":
             self.toggle()
+        elif a == "ask":
+            self._open_ask()
         elif a == "quit":
             self._quit()
         elif isinstance(a, tuple) and a[0] == "proj":
@@ -3235,6 +3324,61 @@ class Widget:
         self.notes_box.focus_set()
         w.protocol("WM_DELETE_WINDOW", lambda: w.withdraw())   # withdraw, no destroy: el texto vive
         hide_from_capture(w)
+
+    # --- preguntas en vivo (5.5) ---
+    def _open_ask(self):
+        """«Pregunta…» sobre la reunión que se está grabando. Ventana Tk aparte como el bloc, y
+        tampoco sale al compartir pantalla."""
+        if not (self.recording and self.live):
+            return self._flash("Pregunta en vivo: solo grabando", 3000)
+        tk, p = self.tk, self._pal
+        if self.ask_win and self.ask_win.winfo_exists():
+            self.ask_win.deiconify(); self.ask_win.lift(); self.ask_box.focus_set()
+            return
+        w = self.ask_win = tk.Toplevel(self.root)
+        w.title("Preguntar sobre la reunión")
+        w.iconbitmap(res("ui/icon.ico"))
+        w.attributes("-topmost", True)
+        x, y = self._beside(140 if self._vertical() else 170, 380, 300, 10)
+        w.geometry(f"380x260+{x}+{y}")
+        w.config(bg=p["pill"])
+        self.ask_box = tk.Entry(w, font=("Segoe UI", 10), bd=0, bg=p["pill"], fg=p["ink"],
+                                insertbackground=p["ink"])
+        self.ask_box.pack(fill="x", padx=10, pady=(10, 4))
+        self.ask_box.bind("<Return>", lambda _e: self._ask())
+        self.ask_out = tk.Text(w, wrap="word", font=("Segoe UI", 10), bd=0, padx=10, pady=6,
+                               bg=p["pill"], fg=p["ink"], state="disabled")
+        self.ask_out.pack(fill="both", expand=True)
+        self._show_reply("Escribí la pregunta y Enter. Mira los últimos 10 minutos y las actas "
+                         "anteriores del proyecto.")
+        self.ask_box.focus_set()
+        w.protocol("WM_DELETE_WINDOW", lambda: w.withdraw())
+        hide_from_capture(w)
+
+    def _ask(self):
+        q = self.ask_box.get().strip()
+        if not q or not self.live:
+            return
+        self._show_reply("Transcribiendo lo último y pensando…")
+        threading.Thread(target=self._ask_worker, args=(self.live, self.rec_project, q),
+                         daemon=True).start()
+
+    def _ask_worker(self, live, project, q):
+        """En un hilo: Whisper + chat tardan segundos. Solo deja el texto; lo escribe _loop."""
+        try:
+            a = live_question(live, project, q)
+        except Exception as e:
+            log.exception("pregunta en vivo")
+            a = "No se pudo: " + humano(e)
+        self._ask_reply = q + "\n\n" + a
+
+    def _show_reply(self, txt):
+        if not (self.ask_out and self.ask_win.winfo_exists()):
+            return
+        self.ask_out.config(state="normal")
+        self.ask_out.delete("1.0", "end")
+        self.ask_out.insert("1.0", txt)
+        self.ask_out.config(state="disabled")
 
     def _take_notes(self):
         """Texto actual y vacía el bloc: se va con la sesión. Solo desde el hilo de UI (Tk)."""
@@ -3648,6 +3792,8 @@ class Widget:
                 self.rec = None; self.label = "error audio"; self._draw(); return
             self.recording = True; self.t0 = time.time(); self.pause_t0 = 0; self._ndev = 0
             self.events = []
+            self.live = LiveTranscript(self.rec_id, speaker_label(load_settings().get("name"))
+                                       or MIC_LABEL)
             self.rec_project = active_project()
             m = meeting_now() if self._screen else None
             self.rec_meeting = m[1] if m else ""
@@ -3658,6 +3804,7 @@ class Widget:
         else:
             self.recording = False; self.idle = ""; self.pause_t0 = 0
             rec, sid, self.rec = self.rec, self.rec_id, None
+            self.live = None                  # 5.5: lo en vivo no se guarda
             notes = self._take_notes()        # leer el bloc acá: Tk solo desde su hilo
             log.debug("detener %s: %.0f s, %d captura(s), %d caracteres de notas", sid,
                       self._elapsed(), len(self.events), len(notes))
@@ -3746,6 +3893,12 @@ class Widget:
         if self._hot:                 # el atajo global, atendido acá: Tk solo desde su hilo
             self._hot = False
             self.toggle()
+        if self._hot_ask:
+            self._hot_ask = False
+            self._open_ask()
+        if self._ask_reply is not None:
+            self._show_reply(self._ask_reply)
+            self._ask_reply = None
         if self.recording and self.rec:
             self._dev_change()
             # en pausa nadie habla por definición: no dispara el aviso ni el auto-stop
@@ -5542,6 +5695,57 @@ def selftest():
     w.rec_people.clear(); w.rec_meeting = ""; assert w._extra() == {}
     assert "PARTICIPANTES EN PANTALLA: Eric Vazqu, Ana Ruiz" in cuando(
         {"id": "20260930_101500", "participants": ["Eric Vazqu", "Ana Ruiz"]})
+    # 5.5: preguntas en vivo. El .wav a medio escribir se lee, y cada pregunta sube solo lo nuevo
+    ruido = lambda s_: (np.random.default_rng(1).standard_normal(int(SR * s_)) * .3).astype("float32")
+    vivos = {k: _open_wav(chan_path("vivo", k)) for k in ("mic", "loop")}
+    for w_ in vivos.values():
+        w_.writeframes(_to_i16(ruido(5)))
+    assert len(wav_tail(chan_path("vivo", "mic"), 0)) == 5 * SR, "sin cerrar el .wav"
+    assert len(wav_tail(chan_path("vivo", "mic"), 2 * SR)) == 3 * SR
+    assert len(wav_tail(os.path.join(NOTAS, "no-esta.wav"), 0)) == 0
+
+    class _Whisper:
+        def __init__(s_):
+            s_.subido, s_.audio = [], s_
+            s_.transcriptions = s_
+        def create(s_, file, **kw):
+            dur = (len(file[1]) - 44) / 2 / SR
+            s_.subido.append(dur)
+            return {"segments": [{"start": 0, "end": dur, "text": f"frase {len(s_.subido)}"}]}
+    wh, lv = _Whisper(), LiveTranscript("vivo", "Eric")
+    lv.update(wh)
+    assert [round(x) for x in wh.subido] == [5, 5], wh.subido
+    for w_ in vivos.values():
+        w_.writeframes(_to_i16(ruido(3)))
+    lv.update(wh); lv.update(wh)                  # la tercera no tiene nada nuevo
+    assert [round(x) for x in wh.subido] == [5, 5, 3, 3], wh.subido
+    assert lv.segs[-1][0] == 5.0 and lv.segs[-1][1] == THEM_LABEL, lv.segs[-1]
+    assert "Eric: frase 3" in lv.text() and "Los demás: frase 4" in lv.text(), lv.text()
+    for w_ in vivos.values():
+        w_.close()
+    real_live = globals()["LIVE_SECS"]            # la primera pregunta: solo los últimos minutos
+    globals()["LIVE_SECS"] = 2
+    wh2, lv2 = _Whisper(), LiveTranscript("vivo", "Eric")
+    lv2.update(wh2)
+    assert [round(x) for x in wh2.subido] == [2, 2] and lv2.segs[0][0] == 6.0, (wh2.subido, lv2.segs)
+    globals()["LIVE_SECS"] = real_live
+    real_ask, real_groq, vistos = globals()["ask_text"], globals()["Groq"], []
+    globals()["ask_text"] = lambda c, t, q: vistos.append((c, t, q)) or "ok"
+    globals()["Groq"] = lambda **kw: wh
+    assert live_question(lv, "", "¿qué dijo?", {"key": "k", "gemini_key": "g"}) == "ok"
+    c_, t_, q_ = vistos[0]
+    assert "Eric: frase 3" in t_ and "ACTAS ANTERIORES" not in t_ and getattr(c_, "relevo", 1) is None
+    globals()["ask_text"], globals()["Groq"] = real_ask, real_groq
+    for k in ("mic", "loop"):
+        os.remove(chan_path("vivo", k))
+    w.recording, w.live = False, None
+    w._open_ask(); assert w.label == "Pregunta en vivo: solo grabando"
+    w._clear("Pregunta en vivo: solo grabando")
+    w.recording, w.live = True, lv
+    w._open_ask(); assert w.ask_out.get("1.0", "end").startswith("Escribí la pregunta")
+    w._show_reply("¿qué dijo?\n\nok"); assert w.ask_out.get("1.0", "end").strip().endswith("ok")
+    w.ask_win.destroy(); w.ask_win = w.ask_box = w.ask_out = None
+    w.recording, w.live = grabando, None
     p_ = os.path.join(NOTAS, "ventana.png")           # captura de una sola ventana
     grab_png(p_, ctypes.windll.user32.GetDesktopWindow())
     from PIL import Image as _I
