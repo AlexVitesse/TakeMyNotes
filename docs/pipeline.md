@@ -112,7 +112,9 @@ Al terminar el acta (haya salido o no) la sesión se publica en `notas/<proyecto
   (`start`, `end`, `speaker`, `text`), notas y eventos, cada uno con el `segment_id` donde cayó.
   Nada de lo que genera la IA. Lo que transcribió Whisper se escribe **una sola vez**; después
   solo cambian la descripción, los tags, las notas, los eventos y el hablante de cada segmento.
-- `media/S###/captura-NNN.png` + `capturas.json`.
+- `media/S###/captura-NNN.webp` + `capturas.json`. La captura se graba en PNG y pasa a WebP
+  calidad 90 al publicarse, después del OCR (un cuarto del tamaño; el OCR sobre WebP lee menos).
+  Las publicadas antes como `.png` se quedan así.
 - `minutas/S###_<fecha>_<slug>.md`, con la imagen debajo de cada captura citada.
 
 Se vuelve a publicar al renombrar, mover de proyecto, cambiar notas, hablantes o minuta. El

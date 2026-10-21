@@ -448,6 +448,27 @@ def run_ps(script, what, timeout=60):
     return [x.rstrip() for x in r.stdout.decode("utf-8", "replace").splitlines() if x.strip()]
 
 
+def to_webp(src, dst):
+    """La captura publicada en WebP calidad 90: un cuarto del PNG (61 capturas reales: 28 MB ->
+    7 MB) y a la vista igual. Con pérdida: el OCR de un WebP lee 10-30% menos palabras, por eso
+    se convierte al publicar, cuando ocr_events ya leyó el PNG original. Borra el PNG.
+    -> True si quedó convertida."""
+    from PIL import Image
+    try:
+        with Image.open(src) as im:
+            im.convert("RGB").save(dst + ".tmp", "WEBP", quality=90, method=4)
+        os.replace(dst + ".tmp", dst)
+        os.remove(src)
+        return True
+    except Exception:
+        log.warning("no se pudo pasar %s a WebP", src, exc_info=True)
+        try:
+            os.remove(dst + ".tmp")
+        except OSError:
+            pass
+        return False
+
+
 def ocr_png(path):
     """Las líneas de texto de una imagen con el OCR de Windows (Windows.Media.Ocr, es-MX). Local,
     sin cuota. -> [líneas]; [] si no se pudo."""
@@ -2315,16 +2336,22 @@ def publish(sid):
             for a, b in ((osrc, src), (omd, md)):
                 if os.path.exists(a):
                     _replace(a, b)
-        # capturas: de donde estén (.app/ o la carpeta vieja) a media/S###/captura-NNN.png
+        # capturas: de donde estén (.app/ o la carpeta vieja) a media/S###/captura-NNN.webp.
+        # Las ya publicadas como .png se quedan .png: el resumen del proyecto las cita así
         segs = _segments_of(s)
         caps = [e for e in s.get("events") or [] if e.get("type") == "capture" and e.get("file")]
         if caps:                              # sin capturas no hay carpeta media/S###
             os.makedirs(media, exist_ok=True)
         for n, e in enumerate(caps, 1):
-            dst = os.path.join(media, f"captura-{n:03d}.png")
             cur = lib_path(e["file"])
+            nueva = e["file"].startswith(".app/") and cur.endswith(".png")
+            dst = os.path.join(media, f"captura-{n:03d}" +
+                               (".webp" if nueva else os.path.splitext(cur)[1] or ".png"))
             if os.path.abspath(cur) != os.path.abspath(dst) and os.path.exists(cur):
-                _replace(cur, dst)
+                if not (nueva and to_webp(cur, dst)):
+                    if nueva:                 # no se pudo convertir: se publica el .png
+                        dst = os.path.splitext(dst)[0] + ".png"
+                    _replace(cur, dst)
             if os.path.exists(dst):
                 e["file"] = os.path.relpath(dst, LIB).replace("\\", "/")
         if caps:
@@ -2498,7 +2525,7 @@ def import_library():
 
 # ---------- servidor de medios de notas/ (solo en el proceso de la ventana) ----------
 MEDIA_BASE = ""        # "http://127.0.0.1:<puerto>/<token>/" — lo pone window_main()
-MIMES = {".wav": "audio/wav", ".png": "image/png"}
+MIMES = {".wav": "audio/wav", ".png": "image/png", ".webp": "image/webp"}
 
 
 def byte_range(header, size):
@@ -5074,20 +5101,23 @@ def selftest():
     publish(pid_)
     B = os.path.join(LIB, INBOX)
     src = os.path.join(B, "sesiones", "S001_2026-10-02_reunion-inicial.json")
-    assert os.path.exists(src) and os.path.exists(os.path.join(B, "media", "S001", "captura-002.png"))
+    assert os.path.exists(src) and os.path.exists(os.path.join(B, "media", "S001", "captura-002.webp"))
     assert all(os.path.isdir(os.path.join(B, x)) for x in SUBDIRS)
     assert not os.path.exists(os.path.join(NOTAS, f"{pid_}_shot01.png")), "las capturas se mueven"
+    from PIL import Image as _I
+    with _I.open(os.path.join(B, "media", "S001", "captura-001.webp")) as im_:
+        assert im_.format == "WEBP" and im_.size[0] > 100, "WebP de verdad"
     pub = load_json(src)
     assert not {"summary", "minuta", "chat"} & set(pub), "la fuente no lleva nada de la IA"
     assert [e["segment_id"] for e in pub["events"]] == [0, 1]
-    assert pub["events"][0]["file"] == "../media/S001/captura-001.png"
+    assert pub["events"][0]["file"] == "../media/S001/captura-001.webp"
     assert load_json(os.path.join(B, "media", "S001", "capturas.json"))[1] == {
-        "file": "captura-002.png", "session_id": "S001", "event_id": "E002"}
+        "file": "captura-002.webp", "session_id": "S001", "event_id": "E002"}
     assert open(os.path.join(B, "minutas", "S001_2026-10-02_reunion-inicial.md"),
                 encoding="utf-8").read().startswith("# Minuta")
     MEDIA_BASE = start_media_server()                   # 5a.9: la ventana no queda ciega
     P = api.get_session(pid_)["paths"]
-    assert P["shots"][0].endswith(os.path.join("media", "S001", "captura-001.png")), P["shots"]
+    assert P["shots"][0].endswith(os.path.join("media", "S001", "captura-001.webp")), P["shots"]
     with urlopen(P["shot_urls"][1]) as r:
         assert r.status == 200
     MEDIA_BASE = ""
@@ -5107,16 +5137,25 @@ def selftest():
     _patch(pid_, project="B/C"); publish(pid_)          # mover: S001 en la carpeta nueva
     C = os.path.join(LIB, "B", "C")
     assert os.path.exists(os.path.join(C, "sesiones", "S001_2026-10-02_kickoff-adm.json"))
-    assert os.path.exists(os.path.join(C, "media", "S001", "captura-001.png"))
+    assert os.path.exists(os.path.join(C, "media", "S001", "captura-001.webp"))
     assert not os.path.exists(B), "la Bandeja vacía se borra"
     os.replace(NOTAS, NOTAS + "_bak"); os.makedirs(NOTAS)   # otra instalación: solo la bóveda
     assert import_library() == 1 and import_library() == 0
     s_ = load_session(pid_)
     assert s_["project"] == "B/C" and s_["name"] == "Kickoff ADM" and s_["notes"] == "ojo con el SKU"
     assert s_["minuta"] == "# Minuta · Reunión inicial" and s_["summary"] == ""
-    assert [e["file"] for e in s_["events"]] == ["B/C/media/S001/captura-001.png",
-                                                 "B/C/media/S001/captura-002.png"]
+    assert [e["file"] for e in s_["events"]] == ["B/C/media/S001/captura-001.webp",
+                                                 "B/C/media/S001/captura-002.webp"]
     assert s_["turns"][1]["who"] == "Acme" and "Acme: el presupuesto" in s_["transcript"]
+    # una captura que ya estaba publicada como .png se queda .png (el resumen la cita así)
+    viejo = os.path.join(LIB, "Z", "Y", "media", "S001")
+    os.makedirs(viejo); grab_png(os.path.join(viejo, "captura-001.png"))
+    store_session({"id": "20260901_090000", "status": "done", "transcript": "x", "project": "Z/Y",
+                   "events": [{"id": "E001", "type": "capture", "offset": 1.0,
+                               "file": "Z/Y/media/S001/captura-001.png"}]})
+    publish("20260901_090000")
+    assert sorted(os.listdir(viejo)) == ["captura-001.png", "capturas.json"], os.listdir(viejo)
+    shutil.rmtree(os.path.join(LIB, "Z")); os.remove(spath("20260901_090000"))
     # mover a un proyecto donde ya hay un S001: pasa a S002, y la minuta con él
     store_session({"id": "20261001_080000", "name": "Otra", "date": "2026-10-01",
                    "status": "done", "transcript": "x", "project": "B/E"})

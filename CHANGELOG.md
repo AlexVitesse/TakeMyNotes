@@ -7,6 +7,9 @@ El detalle y el *por qué* de cada decisión están en los mensajes de commit (`
 
 ### Agregado
 
+- **Capturas en WebP**: al publicarse, cada captura nueva pasa de PNG a WebP calidad 90, un
+  cuarto del tamaño (28 MB → 7 MB medido en 61 capturas reales). El OCR se hace antes, sobre el
+  PNG. Las ya publicadas como `.png` no se tocan.
 - **Preguntas en vivo** (Ctrl+Shift+P o la bandeja, mientras se graba): la respuesta sale
   de los últimos 10 minutos, transcritos con el mismo Whisper a medida que se pregunta, y de
   las actas anteriores del proyecto. La ventana no sale al compartir pantalla.

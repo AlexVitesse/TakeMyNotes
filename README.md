@@ -348,7 +348,7 @@ TakeMyNotes/
     ├── <Empresa>/<Proyecto>/
     │   ├── sesiones/S001_<fecha>_<slug>.json   # fuente original: transcripción con segmentos,
     │   │                                       #   notas y eventos. Nada generado por IA
-    │   ├── media/S001/captura-001.png          # capturas, y capturas.json
+    │   ├── media/S001/captura-001.webp         # capturas (WebP), y capturas.json
     │   ├── minutas/S001_<fecha>_<slug>.md      # minuta, solo texto
     │   ├── resumen/proyecto.md   # conocimiento del proyecto (botón en Info)
     │   └── bugs/BUG-001.md       # un archivo por bug (botón en Info)
