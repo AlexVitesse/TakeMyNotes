@@ -351,7 +351,7 @@ def grab_png(path, hwnd=None):
 
 # ---------- lectura de pantalla (fase 4; opcional, «Leer la pantalla de la reunión») ----------
 # Títulos de las ventanas de reunión. Zoom y Meet medidos; Teams es la mejor apuesta hasta la
-# prueba de concepto (tools/poc_pantalla.ps1).
+# sonda de UIA (uia_probe) en una reunión real de Teams.
 # ponytail: por título. Una app que cambie su título deja de detectarse; agregar su patrón acá.
 MEETING_TITLES = (
     re.compile(r"^(?:Zoom Meeting|Reunión de Zoom)(?: - (?P<n>.+))?$"),
@@ -361,12 +361,23 @@ MEETING_TITLES = (
 
 
 def meeting_name(title):
-    """Título de una ventana -> nombre de la reunión ('' si no lo dice), o None si no es una."""
+    """Título de una ventana -> nombre de la reunión ('' si no lo dice), o None si no es una.
+    Las salas de Zoom de la oficina llevan una letra para ordenarlas («m) OFICINA FAS»): fuera."""
     for rx in MEETING_TITLES:
         m = rx.match(title or "")
         if m:
-            return clean_name(m.group("n") or "")
+            return clean_name(re.sub(r"^[a-z]\)\s+", "", m.group("n") or ""))
     return None
+
+
+# La antesala de Teams y el código de Meet no son el nombre de la reunión: mientras se graba,
+# cualquier otro nombre les gana (ver _screen_tick)
+LOBBY_NAMES = {"unión a la reunión", "unirse a la reunión", "join meeting", "lobby",
+               "sala de espera"}
+
+
+def generic_meeting(n):
+    return not n or n.lower() in LOBBY_NAMES or bool(re.fullmatch(r"[a-z]{3}-[a-z]{4}-[a-z]{3}", n))
 
 
 def window_titles():
@@ -420,22 +431,70 @@ $res.Lines | ForEach-Object { $_.Text }
 """
 
 
+def run_ps(script, what, timeout=60):
+    """Windows PowerShell 5.1 con `script`, sin ventana -> [líneas de la salida]; [] si falló
+    (el porqué queda en el log como «what: …»)."""
+    try:
+        with timed(what):
+            r = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand",
+                                base64.b64encode(script.encode("utf-16-le")).decode()],
+                               capture_output=True, timeout=timeout, creationflags=0x08000000)
+    except (OSError, subprocess.TimeoutExpired):
+        log.warning("%s", what, exc_info=True)
+        return []
+    if r.returncode:
+        log.warning("%s: %s", what, r.stderr.decode("utf-8", "replace")[-300:])
+        return []
+    return [x.rstrip() for x in r.stdout.decode("utf-8", "replace").splitlines() if x.strip()]
+
+
 def ocr_png(path):
     """Las líneas de texto de una imagen con el OCR de Windows (Windows.Media.Ocr, es-MX). Local,
     sin cuota. -> [líneas]; [] si no se pudo."""
     script = f"$path = '{os.path.abspath(path).replace(chr(39), chr(39) * 2)}'\n" + OCR_PS
-    try:
-        with timed(f"OCR {os.path.basename(path)}"):
-            r = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand",
-                                base64.b64encode(script.encode("utf-16-le")).decode()],
-                               capture_output=True, timeout=60, creationflags=0x08000000)
-    except (OSError, subprocess.TimeoutExpired):
-        log.warning("OCR de %s", path, exc_info=True)
-        return []
-    if r.returncode:
-        log.warning("OCR de %s: %s", path, r.stderr.decode("utf-8", "replace")[-300:])
-        return []
-    return [x.strip() for x in r.stdout.decode("utf-8", "replace").splitlines() if x.strip()]
+    return [x.strip() for x in run_ps(script, f"OCR de {os.path.basename(path)}")]
+
+
+# 5.0 (docs/plan-2026-10-21.md): lo que era tools/poc_pantalla.ps1, contra UNA ventana. Muestras
+# cada 0,5 s del árbol de UI Automation; lo que cambia entre una y otra es el candidato a «quién
+# habla». Solo nombres y tipos de controles, lo mismo que lee un lector de pantalla.
+UIA_PS = r"""
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+$TS = [System.Windows.Automation.TreeScope]
+$TODO = [System.Windows.Automation.Condition]::TrueCondition
+$w = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]$hwnd)
+"=== $($w.Current.Name) [$($w.Current.ClassName)]"
+$prev = @{}
+$reloj = [Diagnostics.Stopwatch]::StartNew()
+for ($i = 1; $i -le $muestras -and $reloj.Elapsed.TotalSeconds -lt $tope; $i++) {
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $now = @{}
+    foreach ($e in $w.FindAll($TS::Descendants, $TODO)) {
+        $c = $e.Current
+        if ($c.Name) { $now["$($c.ControlType.ProgrammaticName) | $($c.Name) | $($c.ItemStatus) | $($c.HelpText)"] = 1 }
+    }
+    "-- muestra ${i}: $($now.Count) con nombre, $($sw.ElapsedMilliseconds) ms"
+    if ($i -eq 1) { $now.Keys | Sort-Object | Select-Object -First 300 | ForEach-Object { "   $_" } }
+    else {
+        $now.Keys | Where-Object { -not $prev.ContainsKey($_) } | ForEach-Object { " + $_" }
+        $prev.Keys | Where-Object { -not $now.ContainsKey($_) } | ForEach-Object { " - $_" }
+    }
+    $prev = $now
+    Start-Sleep -Milliseconds 500
+}
+"""
+UIA_MAX_LINES = 3000      # un chat que se mueve puede dar miles de cambios: el log no es para eso
+
+
+def uia_probe(hwnd, muestras=120, tope=90):
+    """5.0: la sonda de UIA sobre la ventana de la reunión, al log («uia: …»). Solo en modo
+    diagnóstico (ver _screen_tick). Devuelve las líneas, para el selftest."""
+    out = run_ps(f"$hwnd = {int(hwnd)}; $muestras = {muestras}; $tope = {tope}\n" + UIA_PS,
+                 "sonda UIA", timeout=tope + 60)[:UIA_MAX_LINES]
+    for x in out:
+        log.debug("uia: %s", x)
+    return out
 
 
 # Palabras de la interfaz de Zoom/Meet/Teams que el OCR lee junto a los nombres
@@ -2817,6 +2876,7 @@ class Widget:
         self.rec_people = __import__("collections").Counter()   # nombre -> muestras donde salió
         self.rec_samples = 0
         self._sampling = False
+        self._probed = False          # ya se corrió la sonda de UIA en esta grabación (5.0)
         self._tip = self._tip_tag = self._tip_job = None
         self._read_theme()
         self._draw()
@@ -2929,6 +2989,15 @@ class Widget:
         if not self._screen or self._ticks % 10:
             return
         m = meeting_now()
+        # 5.1: el nombre se sigue mirando mientras se graba. Teams arranca en la antesala
+        # («Unión a la reunión») y el nombre real llega al entrar
+        if m and self.recording and m[1] and (not generic_meeting(m[1])
+                                             or generic_meeting(self.rec_meeting)):
+            self.rec_meeting = m[1]
+        if m and self.recording and not self._probed and self._elapsed() >= 60 \
+                and log.isEnabledFor(logging.DEBUG):
+            self._probed = True                # 5.0: una sonda de UIA por grabación
+            threading.Thread(target=uia_probe, args=(m[0],), daemon=True).start()
         if m and self.recording and self._ticks % 120 == 0 and not self._sampling:
             self._sampling = True             # una muestra de quiénes están cada 60 s (F4.4)
             threading.Thread(target=self._people, args=(m[0],), daemon=True).start()
@@ -3582,7 +3651,7 @@ class Widget:
             self.rec_project = active_project()
             m = meeting_now() if self._screen else None
             self.rec_meeting = m[1] if m else ""
-            self.rec_people.clear(); self.rec_samples = 0
+            self.rec_people.clear(); self.rec_samples = 0; self._probed = False
             log.debug("grabar %s · proyecto %r · reunión %r", self.rec_id,
                       self.rec_project or "Bandeja", self.rec_meeting)
             self.label = self.idle = ""; self._draw()
@@ -5421,7 +5490,10 @@ def selftest():
     assert w._tray_ask is None and toggles == [1, 1]
     del w.toggle
     # F4.1: la reunión por el título de la ventana, y el «¿grabo?» apenas se abre
-    assert meeting_name("Zoom Meeting - l) OFICINA EAVG") == "l) OFICINA EAVG"
+    assert meeting_name("Zoom Meeting - l) OFICINA EAVG") == "OFICINA EAVG"
+    assert meeting_name("Zoom Meeting - Innovación 2026") == "Innovación 2026"
+    assert [generic_meeting(n) for n in ("", "fyh-wzom-fyr", "Unión a la reunión",
+                                         "OFICINA FAS", "S.Purepecha")] == [1, 1, 1, 0, 0]
     assert meeting_name("Zoom Meeting") == "" and meeting_name("Reunión de Zoom") == ""
     assert meeting_name("Meet - abc-defg-hij - Google Chrome") == "abc-defg-hij"
     assert meeting_name("Sync semanal | Reunión | Microsoft Teams") == "Sync semanal"
@@ -5433,6 +5505,23 @@ def selftest():
     grabando = w.recording
     w.recording = True; w._screen, w._ticks, w._meeting, w._asked, w.label = True, 9, None, 0, ""
     w._screen_tick(); assert w.label == "", "grabando no pregunta"
+    # 5.1: de la antesala al nombre real, y un nombre real no vuelve a la antesala
+    for visto, queda in (("Unión a la reunión", "Unión a la reunión"), ("OFICINA", "OFICINA"),
+                         ("fyh-wzom-fyr", "OFICINA"), ("", "OFICINA")):
+        globals()["meeting_now"] = lambda v=visto: (1, v)
+        w.rec_meeting = "" if visto == "Unión a la reunión" else w.rec_meeting
+        w._ticks = 9; w._screen_tick(); assert w.rec_meeting == queda, (visto, w.rec_meeting)
+    # 5.0: la sonda de UIA, una vez por grabación, al minuto y solo en modo diagnóstico
+    real_probe, sondas = globals()["uia_probe"], []
+    globals()["uia_probe"] = lambda h: sondas.append(h)
+    t0_, w.t0, w._probed = w.t0, time.time() - 61, False
+    w._ticks = 9; w._screen_tick(); time.sleep(0.1); assert sondas == [], "sin debug no hay sonda"
+    apply_debug({"debug": True})
+    for _ in range(2):
+        w._ticks = 9; w._screen_tick()
+    time.sleep(0.1); assert sondas == [1], sondas
+    apply_debug({}); globals()["uia_probe"], w.t0 = real_probe, t0_
+    globals()["meeting_now"] = lambda: (1, "OFICINA")
     w.recording, w._ticks, w._meeting = False, 9, None
     w._screen_tick(); assert w.label == ASK_MSG and w._meeting == (1, "OFICINA")
     w._clear(ASK_MSG); w._asked = 0; w._ticks = 9
@@ -5457,6 +5546,10 @@ def selftest():
     grab_png(p_, ctypes.windll.user32.GetDesktopWindow())
     from PIL import Image as _I
     assert _I.open(p_).size[0] > 100; os.remove(p_)
+    barra = ctypes.windll.user32.FindWindowW("Shell_TrayWnd", None)   # la sonda, de verdad
+    if barra:
+        sal = uia_probe(barra, muestras=2, tope=10)
+        assert sal[:1] and sal[0].startswith("===") and any("muestra 2" in x for x in sal), sal[:5]
     # 9b: «¿grabo?» con contadores falsos (bloques con voz del monitor)
     assert not meeting_hint(0, 30), "voz solo en la PC (un video) no avisa"
     assert meeting_hint(20, 0) and not meeting_hint(19, 0)

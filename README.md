@@ -332,7 +332,6 @@ TakeMyNotes/
 │   ├── index.html      # ventana grande (UI + lógica JS)
 │   └── app.css         # estilos
 ├── check_ui.js         # check de la lógica JS (node check_ui.js)
-├── tools/poc_pantalla.ps1  # prueba de concepto de la lectura de pantalla (ver docs/pruebas.md)
 ├── requirements.txt    # versiones pineadas
 ├── run.bat             # crea .venv, instala y lanza
 ├── build.bat           # empaqueta a dist/TakeMyNotes.exe (y el instalador, si hay Inno Setup)

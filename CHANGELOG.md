@@ -7,6 +7,13 @@ El detalle y el *por qué* de cada decisión están en los mensajes de commit (`
 
 ### Agregado
 
+- **Sonda de UIA en modo diagnóstico**: con «Leer la pantalla» activada, al minuto de detectar la
+  reunión la app anota en el log (`uia: …`) lo que expone su ventana. Reemplaza
+  `tools/poc_pantalla.ps1`, que había que correr a mano.
+- **Nombre de la reunión mientras se graba**: Teams arranca en la antesala («Unión a la reunión»)
+  y ahora gana el nombre real al entrar; un código de Meet no pisa un nombre. Sin la letra de
+  orden de las salas de Zoom («m) OFICINA FAS» → «OFICINA FAS»).
+
 - **Logs con la causa**: debajo de cada error, «Causa probable: …» en palabras (los códigos de
   Windows de audio, archivo en uso, disco lleno, ruta larga, sin red, cuota). El error de captura
   dice qué canal y si era una grabación o el monitor del «¿Grabo?».

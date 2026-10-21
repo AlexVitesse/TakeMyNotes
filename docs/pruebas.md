@@ -71,9 +71,11 @@ Lo que depende de layout, de hardware o de servicios reales:
 
 ## Lectura de pantalla: prueba de concepto (F4.0)
 
-Script: `tools\poc_pantalla.ps1`. Con una reunión abierta, lista lo que cada app de reuniones expone
-por UI Automation (lo mismo que lee un lector de pantalla) en varias muestras cada 0,5 s; lo que
-cambia entre muestras es el candidato a «quién habla». Escribe `poc-pantalla.txt`.
+La corre la app sola (`uia_probe`, punto 5.0 de `docs/plan-2026-10-21.md`): con «Leer la pantalla»
+y el modo diagnóstico activados, una vez por grabación, al minuto de detectar la reunión. Lista lo
+que la ventana expone por UI Automation (lo mismo que lee un lector de pantalla) en muestras cada
+0,5 s durante hasta 90 s; lo que cambia entre muestras es el candidato a «quién habla». Va al log
+como líneas `uia: …`.
 
 | App | Participantes (UIA) | Quién habla (UIA) | OCR de la ventana | Subtítulos en vivo |
 |---|---|---|---|---|
