@@ -14,6 +14,7 @@ está hecha por dentro** y **por qué**, para quien vaya a tocar el código.
 | [pruebas.md](pruebas.md) | Qué cubre `--selftest` y qué cubre `check_ui.js`, y lo que hay que probar a mano |
 | [plan-2026-10-21.md](plan-2026-10-21.md) | Fase 5: quién habla, preguntas en vivo, capturas en WebP, y el registro de la sesión del 21/10 |
 | [plan-2026-10-02.md](plan-2026-10-02.md) | Fases 1 a 4 (grabación, proyectos, documentos, lectura de pantalla) |
+| [auditoria-2026-10-21.md](auditoria-2026-10-21.md) | Auditoría de la fase 5: memoria en la pregunta en vivo (corregido) y qué le cuesta «quién habla» a una PC modesta, con tres mejoras |
 | [auditoria-2026-10-08.md](auditoria-2026-10-08.md) | Auditoría de las fases 1 a 4 y sus tres hallazgos (ya corregidos en `7c2d193`) |
 | [plan-2026-09-30.md](plan-2026-09-30.md) | El plan original de la revisión, tal como se escribió (registro histórico) |
 | [plan-notch.md](plan-notch.md) | El plan original del notch (registro histórico) |

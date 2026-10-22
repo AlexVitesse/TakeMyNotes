@@ -623,6 +623,8 @@ def name_speakers(segs, speakers, me):
         return segs
     spans = [(t, pts[i + 1][0] if i + 1 < len(pts) else float("inf"), n)
              for i, (t, n) in enumerate(pts) if n]
+    # ponytail: por nombre de pila. Otro «Eric» en la reunión queda como «Los demás»; comparar
+    # el nombre completo cuando el OCR del mosaico lo traiga entero y estable.
     yo = _fold(me).split()[:1]
     out = []
     for t, lbl, x, *e in segs:
@@ -2055,14 +2057,18 @@ class LiveTranscript:
     def update(self, client):
         with self.lock:
             for which, lbl in (("mic", self.me), ("loop", THEM_LABEL)):
-                raw = wav_tail(chan_path(self.sid, which), self.pos[which])
-                fin = self.pos[which] + len(raw)
-                raw = raw[-LIVE_SECS * SR:]
+                p = chan_path(self.sid, which)
+                try:                          # solo la cola: 1 h 45 entera son ~1 GB en float32
+                    frames = max(0, (os.path.getsize(p) - 44) // 2)
+                except OSError:
+                    continue
+                start = max(self.pos[which], frames - LIVE_SECS * SR)
+                raw = wav_tail(p, start)
                 if len(raw) >= SR:            # menos de 1 s nuevo: nada que valga un request
-                    base = (fin - len(raw)) / SR
+                    base = start / SR
                     self.segs += [(base + t, l, x, base + e)
                                   for t, l, x, e in transcribe_channel(client, [raw], lbl)]
-                    self.pos[which] = fin
+                    self.pos[which] = start + len(raw)
 
     def text(self):
         """Los últimos LIVE_SECS como diálogo, sin el eco del micro (headset sin auriculares)."""
@@ -5951,8 +5957,12 @@ def selftest():
         w_.close()
     real_live = globals()["LIVE_SECS"]            # la primera pregunta: solo los últimos minutos
     globals()["LIVE_SECS"] = 2
+    real_tail, leidos = globals()["wav_tail"], []
+    globals()["wav_tail"] = lambda p, s: leidos.append(s) or real_tail(p, s)
     wh2, lv2 = _Whisper(), LiveTranscript("vivo", "Eric")
     lv2.update(wh2)
+    globals()["wav_tail"] = real_tail
+    assert leidos == [6 * SR, 6 * SR], ("la primera pregunta lee solo la cola", leidos)
     assert [round(x) for x in wh2.subido] == [2, 2] and lv2.segs[0][0] == 6.0, (wh2.subido, lv2.segs)
     globals()["LIVE_SECS"] = real_live
     real_ask, real_groq, vistos = globals()["ask_text"], globals()["Groq"], []
