@@ -513,7 +513,7 @@ for ($i = 1; $i -le $muestras -and $reloj.Elapsed.TotalSeconds -lt $tope; $i++) 
 UIA_MAX_LINES = 3000      # un chat que se mueve puede dar miles de cambios: el log no es para eso
 
 
-def uia_probe(hwnd, muestras=120, tope=90):
+def uia_probe(hwnd, muestras=60, tope=30):
     """5.0: la sonda de UIA sobre la ventana de la reunión, al log («uia: …»). Solo en modo
     diagnóstico (ver _screen_tick). Devuelve las líneas, para el selftest."""
     out = run_ps(f"$hwnd = {int(hwnd)}; $muestras = {muestras}; $tope = {tope}\n" + UIA_PS,
@@ -3973,27 +3973,28 @@ class Widget:
         return out
 
     def _speakers(self, sid):
-        """5.3: mientras se graba `sid`, cada ~1 s, qué mosaico tiene el borde de «hablando» en
+        """5.3: mientras se graba `sid`, cada ~2 s, qué mosaico tiene el borde de «hablando» en
         la ventana de la reunión. Solo se pasa OCR cuando el borde está en un lugar nuevo, así
         que casi siempre son ~100 ms de numpy. Anota un punto solo cuando cambia quién habla.
-        # ponytail: el nombre se recuerda por posición del mosaico 60 s; si la app reordena los
+        # ponytail: el nombre se recuerda por posición del mosaico 5 min; si la app reordena los
         # mosaicos en ese rato, el nombre puede salir corrido hasta el siguiente OCR."""
         cache, last = {}, None
         while self.recording and self.rec_id == sid:
-            time.sleep(1)
+            time.sleep(2)                     # cada 2 s: name_speakers mira solapes, no instantes
             m = meeting_now()
             if self.pause_t0 or not m:
                 continue
             t = self._elapsed()
             try:
                 im = grab_image(m[0]).convert("RGB")
-                r = speaking_rect(np.asarray(im))
+                r = speaking_rect(np.asarray(im)[::2, ::2])   # a 1/2: 4 veces menos numpy
+                r = tuple(v * 2 for v in r) if r else None    # de vuelta a píxeles reales
             except Exception:                 # minimizada, o se cerró justo ahora
                 continue
             name = ""
             if r:
                 k = tuple(v // 8 for v in r)
-                if k not in cache or time.time() - cache[k][1] > 60:
+                if k not in cache or time.time() - cache[k][1] > 300:
                     n = tile_name(im, r)
                     vistos = [v for v, _ in cache.values() if v]
                     # el OCR a veces erra una letra («Juan Albertd Ruiz»): es el mismo de antes
@@ -5893,6 +5894,8 @@ def selftest():
     dib.text((114, 190), "% Sophia Martínez", fill="white", font=_F.truetype("segoeui.ttf", 22))
     assert speaking_rect(np.asarray(pant)) == (100, 60, 301, 171), speaking_rect(np.asarray(pant))
     assert tile_name(pant, (100, 60, 301, 171)) == "Sophia Martínez"
+    r2 = speaking_rect(np.asarray(pant)[::2, ::2])
+    assert r2 and all(abs(a * 2 - b) <= 2 for a, b in zip(r2, (100, 60, 301, 171))), r2
     lleno = _I.new("RGB", (400, 300)); _D.Draw(lleno).rectangle((50, 50, 300, 200), fill=SPEAKING_RGB[0])
     assert speaking_rect(np.asarray(lleno)) is None, "un bloque verde no es un mosaico"
     assert speaking_rect(np.zeros((300, 400, 3), np.uint8)) is None
@@ -5916,7 +5919,7 @@ def selftest():
     rec_, rid_, t0_ = w.recording, w.rec_id, w.t0
     w.recording, w.rec_id, w.t0, w.pause_t0 = True, "spk", time.time() - 5, 0
     hilo = threading.Thread(target=w._speakers, args=("spk",)); hilo.start()
-    for _ in range(100):
+    for _ in range(150):
         if w.rec_speakers:
             break
         time.sleep(0.1)

@@ -304,7 +304,7 @@ dónde se va el tiempo cuando algo se siente lento; después conviene apagarlo.
 Con la lectura de pantalla, el modo diagnóstico anota además lo que sirve para medir una app de
 reuniones nueva: `reunión en pantalla: '…'` (el nombre detectado), `participantes en pantalla`,
 `hablando: '…'` cada vez que cambia el borde, y una vez por grabación, al minuto, la **sonda de
-UIA** (`uia: …`): lo que la ventana de la reunión expone a un lector de pantalla durante ~90 s.
+UIA** (`uia: …`): lo que la ventana de la reunión expone a un lector de pantalla durante ~30 s.
 
 `chat_model` existe porque los catálogos cambian sin avisar —Groq retiró `llama-3.3-70b-versatile`
 de un día para otro— y porque **la cuota gratuita de Gemini es por modelo**: agotado
