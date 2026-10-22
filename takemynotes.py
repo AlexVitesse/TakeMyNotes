@@ -2167,7 +2167,7 @@ def _do_transcription(sid):
         mixed = not st.get("label_speakers", True)
         if not (s.get("mic_silent") or s.get("loop_silent")):
             set_stage(sid, "Quitando el eco…")
-            with timed("eco"):
+            with timed("aec"):
                 clean = aec_mic(chans[0], chans[1], chan_path(sid, "micaec"))
             if clean:                 # también al mezclar: sin AEC cada frase suena dos veces
                 chans[0] = clean

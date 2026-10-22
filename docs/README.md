@@ -12,7 +12,7 @@ está hecha por dentro** y **por qué**, para quien vaya a tocar el código.
 | [interfaz.md](interfaz.md) | Widget y ventana: controles, pestañas, atajos de teclado, vista Pendientes |
 | [instalador.md](instalador.md) | `build.bat`, el instalador de Inno Setup, el menú Inicio y los argumentos del `.exe` |
 | [pruebas.md](pruebas.md) | Qué cubre `--selftest` y qué cubre `check_ui.js`, y lo que hay que probar a mano |
-| [plan-2026-10-22.md](plan-2026-10-22.md) | El eco con auriculares: qué se midió, por qué Windows no lo cancela, conservar los canales en diagnóstico, medir con AEC3 y meterlo antes de Whisper si vale |
+| [plan-2026-10-22.md](plan-2026-10-22.md) | El eco con auriculares: qué se midió, por qué Windows no lo cancela, canales guardados en diagnóstico, AEC3 antes de Whisper y `tools/eco.py` (hecho, falta medirlo en una reunión) |
 | [plan-2026-10-21.md](plan-2026-10-21.md) | Fase 5: quién habla, preguntas en vivo, capturas en WebP, y el registro de la sesión del 21/10 |
 | [plan-2026-10-02.md](plan-2026-10-02.md) | Fases 1 a 4 (grabación, proyectos, documentos, lectura de pantalla) |
 | [reunion-2026-10-22.md](reunion-2026-10-22.md) | La primera reunión real de Zoom con la fase 5: audio roto al cerrar el widget (corregido), quién habla perdido con pantalla compartida, eco con auriculares |

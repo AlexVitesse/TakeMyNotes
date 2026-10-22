@@ -66,6 +66,9 @@ Lo que depende de layout, de hardware o de servicios reales:
   derecho para fijar, tooltips y bloc del lado de adentro.
 - **Instalador**: instalar, usar cada acceso del menú Inicio, actualizar con la app abierta,
   desinstalar y comprobar que `notas\` sigue.
+- **Eco con headset** (AEC3, `aec_mic`): en una reunión real, `tools/eco.py` sobre los canales
+  que guarda el modo diagnóstico. Los pasos están en «Pendiente» de
+  [reunion-2026-10-22.md](reunion-2026-10-22.md).
 - **Calidad del acta y de la minuta**: con 3 reuniones reales (una corta, una con eco, una larga),
   comparando contra las actas anteriores. Ningún test automático dice si el acta es buena.
 
