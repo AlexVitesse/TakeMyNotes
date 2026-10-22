@@ -1335,8 +1335,8 @@ def drop_echo(segs, mic_label, jit=ECHO_JIT, sim=ECHO_SIM):
     # ponytail: bolsa de palabras contra solape de intervalos. Lo correcto sería cancelación de
     # eco real (el DSP de WASAPI) o un duck por energía entre canales; pide COM o calibrar
     # niveles. Los segmentos sin fin (sesión vieja, tests) valen como instante."""
-    other = sorted((t, e[0] if e else t, _bag(x)) for t, l, x, *e in segs if l != mic_label)
-    times = [t for t, _, _ in other]
+    other = sorted((t, e[0] if e else t, _bag(x), x) for t, l, x, *e in segs if l != mic_label)
+    times = [o[0] for o in other]
     out, mic_w, echo_w = [], 0, 0
     for seg in segs:
         t, label, text, *e = seg
@@ -1355,9 +1355,12 @@ def drop_echo(segs, mic_label, jit=ECHO_JIT, sim=ECHO_SIM):
         # >=4 palabras: basta el solape. Corto (1-3): solo se descarta si TODO el fragmento es
         # subconjunto de lo que el otro canal dijo cerca — un "sí" o un "ok" que nadie dijo se
         # queda, pero el eco corto ("entonces", "por allá") deja de duplicar frases enteras.
-        if any(((len(w) >= 4 and len(w & w2) / min(len(w), len(w2)) >= sim) or
-                (len(w) < 4 and w and w <= w2))
-               for _, e2, w2 in other[lo:hi] if w2 and e2 + jit >= t):
+        par = next((o for o in other[lo:hi] if o[2] and o[1] + jit >= t and
+                    ((len(w) >= 4 and len(w & o[2]) / min(len(w), len(o[2])) >= sim) or
+                     (len(w) < 4 and w and w <= o[2]))), None)
+        if par:
+            # modo diagnóstico: qué se tiró y contra qué, para saber si era eco de verdad
+            log.debug("eco: %.0fs %r <- %.0fs %r", t, text[:60], par[0], par[3][:60])
             echo_w += n; continue
         out.append(seg)
     total = sum(len(x[2].split()) for x in out)
@@ -2211,7 +2214,11 @@ def _do_transcription(sid):
 
 
 def cerrar_audio(sid, chans, keep, ducked=False):
-    """El .wav de auditoría (si keep) y fuera los canales crudos."""
+    """El .wav de auditoría (si keep) y fuera los canales crudos. En modo diagnóstico no se
+    borran: se renombran a `{sid}_mic.wav` y `{sid}_loop.wav` para medir el eco después
+    (plan-2026-10-22, E2). Sin el guion bajo adelante no los ve _audio_huerfano ni el barrido.
+    # ponytail: el doble de disco por reunión; se borran a mano al apagar debug."""
+    guardar = log.isEnabledFor(logging.DEBUG) and os.path.exists(spath(sid))
     if keep:
         try:                          # guardar el .wav nunca puede tumbar una transcripción buena
             write_mix(os.path.join(NOTAS, f"{sid}.wav"), chans, ducked=ducked)
@@ -2221,17 +2228,27 @@ def cerrar_audio(sid, chans, keep, ducked=False):
                 x for x in (s.get("warn"), "no se pudo guardar el audio") if x)))
     for p in chans:
         try:
-            os.remove(p)
+            if guardar:
+                _replace(p, p.replace(f"_{sid}_", f"{sid}_"))
+            else:
+                os.remove(p)
         except OSError:               # otra corrida concurrente pudo borrarlo ya
             pass
+
+
+GUARDANDO = "Guardando el audio…"
 
 
 def _audio_huerfano(s):
     """Transcrita, sin nadie trabajándola, y con los canales crudos todavía en disco: el proceso
     murió entre guardar la transcripción y mezclar el .wav (22/10: se cerró el widget justo ahí,
     quedó un .wav de 0 bytes y 95 MB de canales que nadie borraba). Con stage puesto la está
-    resumiendo alguien, o es un acta huérfana: esa se retoma primero y al terminar cae acá."""
-    return (s.get("status") == "done" and not s.get("stage")
+    resumiendo alguien, o es un acta huérfana: esa se retoma primero y al terminar cae acá.
+    La excepción es GUARDANDO con el pid muerto: murió también el que la rescataba. Solo esa:
+    con cualquier stage viejo se reclamaría un acta huérfana y, al dejar el stage vacío,
+    _acta_huerfana ya no la vería nunca."""
+    st = s.get("stage")
+    return (s.get("status") == "done" and (not st or (st == GUARDANDO and _stale(s)))
             and any(os.path.exists(chan_path(s["id"], w)) for w in ("mic", "loop")))
 
 
@@ -2277,7 +2294,7 @@ def auto_retry(owner=None):
         try:
             for sid in [s["id"] for s in iter_sessions() if _audio_huerfano(s)]:   # no pide red
                 if _patch(sid, lambda s: False if not _audio_huerfano(s)
-                          else s.update(pid=os.getpid(), stage="Guardando el audio…")):
+                          else s.update(pid=os.getpid(), stage=GUARDANDO)):
                     log.info("termino el audio de %s", sid)
                     try:      # ponytail: sin ducking, el eco de esa corrida no quedó guardado
                         cerrar_audio(sid, [chan_path(sid, w) for w in ("mic", "loop")
@@ -4564,7 +4581,9 @@ class Api:
         unpublish(s)                      # si no, import_library la resucita
         caps = [lib_path(e["file"]) for e in s.get("events") or [] if e.get("file")]
         for p in [os.path.join(NOTAS, f"{sid}.wav"), os.path.join(NOTAS, f"{sid}.md"),
-                  chan_path(sid, "mic"), chan_path(sid, "loop")] + caps:
+                  chan_path(sid, "mic"), chan_path(sid, "loop"),
+                  os.path.join(NOTAS, f"{sid}_mic.wav"),       # los de modo diagnóstico
+                  os.path.join(NOTAS, f"{sid}_loop.wav")] + caps:
             try:
                 _aguanta(os.remove, p)    # la ventana pudo estar sirviéndola recién
             except OSError:   # no existe, o lo está leyendo la transcripción: esa los borra al
@@ -4910,8 +4929,14 @@ def selftest():
             (1.2, "Los demás", "que nos lo resuelvan pronto porque están amarradas allá"),
             (30.0, "Yo", "esto lo dije yo solo y nadie más lo dijo"),
             (60.0, "Yo", "ok")]                                  # corto: se deja siempre
+    vistos = []
+    h_ = logging.Handler(); h_.emit = lambda r: vistos.append(r.getMessage()); log.addHandler(h_)
+    apply_debug({"debug": True})
     kept, echo, aporte = drop_echo(segs, "Yo")
+    apply_debug({}); log.removeHandler(h_)
     assert [t for t, _, _ in kept] == [1.2, 30.0, 60.0], kept    # se queda la copia del loopback
+    assert vistos == ["eco: 0s 'esperemos que nos lo resuelvan pronto porque están amarradas' "
+                      "<- 1s 'que nos lo resuelvan pronto porque están amarradas allá'"], vistos
     assert 0.4 < echo < 0.5 and aporte > ECHO_MIN, (echo, aporte)  # hablás: se separa
     twins = [(t, l, "los dos canales dicen exactamente lo mismo") for t, l in
              ((0.0, "Yo"), (0.5, "Los demás"), (10.0, "Yo"), (10.4, "Los demás"))]
@@ -5199,9 +5224,26 @@ def selftest():
     assert not _audio_huerfano(load_session("s5b")), "la está resumiendo: no se toca"
     _patch("s5b", stage=None)
     assert _audio_huerfano(load_session("s5b"))
+    _patch("s5b", stage=GUARDANDO, pid=999999999)   # murió también el que la rescataba
+    assert _audio_huerfano(load_session("s5b"))
+    _patch("s5b", pid=os.getpid())
+    assert not _audio_huerfano(load_session("s5b")), "la está rescatando este proceso"
+    _patch("s5b", stage="Resumiendo…", pid=999999999, transcript="hola")
+    assert not _audio_huerfano(load_session("s5b")), "primero el acta, si no se pierde"
+    assert _acta_huerfana(load_session("s5b"))
+    _patch("s5b", stage=None)
     cerrar_audio("s5b", [chan_path("s5b", "mic")], True)
     assert wav_frames(os.path.join(NOTAS, "s5b.wav")) == SR and not _audio_huerfano(load_session("s5b"))
-    os.remove(spath("s5b")); os.remove(os.path.join(NOTAS, "s5b.wav"))
+    # modo diagnóstico: los canales se renombran en vez de borrarse, y el barrido no los ve
+    write_mono(chan_path("s5b", "mic"), np.zeros(SR, "float32"))
+    apply_debug({"debug": True})
+    cerrar_audio("s5b", [chan_path("s5b", "mic")], False)
+    apply_debug({})
+    dbg = os.path.join(NOTAS, "s5b_mic.wav")
+    assert os.path.exists(dbg) and not os.path.exists(chan_path("s5b", "mic"))
+    assert not _audio_huerfano(load_session("s5b"))
+    assert api.delete_session("s5b")["ok"] and not os.path.exists(dbg), "borrar se lo lleva"
+    assert not os.path.exists(os.path.join(NOTAS, "s5b.wav"))
     logging.disable(logging.CRITICAL)     # el hilo que arranca falla (wav de juguete) y logea
     assert api.retry_transcription("s4")["ok"] is True           # a mano siempre se puede
     assert load_session("s4")["retries"] == 0                    # y le devuelve los intentos
