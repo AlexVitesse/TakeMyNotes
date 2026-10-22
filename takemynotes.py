@@ -2199,17 +2199,7 @@ def _do_transcription(sid):
         return
     # Éxito, o la borraron mientras se transcribía (alive None): en los dos casos los canales
     # crudos sobran, y el .wav de auditoría solo tiene sentido si la sesión sigue existiendo.
-    if alive and st.get("keep_audio"):
-        try:                          # guardar el .wav nunca puede tumbar una transcripción buena
-            write_mix(os.path.join(NOTAS, f"{sid}.wav"), chans, ducked=echo > ECHO_DUP)
-        except Exception:
-            log.exception("guardar el wav de %s", sid)
-            _patch(sid, warn=", ".join(x for x in (upd["warn"], "no se pudo guardar el audio") if x))
-    for p in chans:
-        try:
-            os.remove(p)
-        except OSError:               # otra corrida concurrente pudo borrarlo ya
-            pass
+    cerrar_audio(sid, chans, alive and st.get("keep_audio"), echo > ECHO_DUP)
     if alive:
         if st.get("screen_read"):
             try:
@@ -2218,6 +2208,31 @@ def _do_transcription(sid):
                 log.exception("OCR de las capturas de %s", sid)
         auto_summary(sid)
         republish(sid)                # haya salido o no el acta: la fuente es la transcripción
+
+
+def cerrar_audio(sid, chans, keep, ducked=False):
+    """El .wav de auditoría (si keep) y fuera los canales crudos."""
+    if keep:
+        try:                          # guardar el .wav nunca puede tumbar una transcripción buena
+            write_mix(os.path.join(NOTAS, f"{sid}.wav"), chans, ducked=ducked)
+        except Exception:
+            log.exception("guardar el wav de %s", sid)
+            _patch(sid, lambda s: s.update(warn=", ".join(
+                x for x in (s.get("warn"), "no se pudo guardar el audio") if x)))
+    for p in chans:
+        try:
+            os.remove(p)
+        except OSError:               # otra corrida concurrente pudo borrarlo ya
+            pass
+
+
+def _audio_huerfano(s):
+    """Transcrita, sin nadie trabajándola, y con los canales crudos todavía en disco: el proceso
+    murió entre guardar la transcripción y mezclar el .wav (22/10: se cerró el widget justo ahí,
+    quedó un .wav de 0 bytes y 95 MB de canales que nadie borraba). Con stage puesto la está
+    resumiendo alguien, o es un acta huérfana: esa se retoma primero y al terminar cae acá."""
+    return (s.get("status") == "done" and not s.get("stage")
+            and any(os.path.exists(chan_path(s["id"], w)) for w in ("mic", "loop")))
 
 
 def net_up(host="api.groq.com", port=443, timeout=2):
@@ -2260,6 +2275,16 @@ def auto_retry(owner=None):
     while True:
         time.sleep(AUTO_RETRY)
         try:
+            for sid in [s["id"] for s in iter_sessions() if _audio_huerfano(s)]:   # no pide red
+                if _patch(sid, lambda s: False if not _audio_huerfano(s)
+                          else s.update(pid=os.getpid(), stage="Guardando el audio…")):
+                    log.info("termino el audio de %s", sid)
+                    try:      # ponytail: sin ducking, el eco de esa corrida no quedó guardado
+                        cerrar_audio(sid, [chan_path(sid, w) for w in ("mic", "loop")
+                                           if os.path.exists(chan_path(sid, w))],
+                                     load_settings().get("keep_audio"))
+                    finally:
+                        set_stage(sid, "")
             sids = list(retryable_sessions())
             actas = [s["id"] for s in iter_sessions() if _acta_huerfana(s)]
             if not (sids or actas) or not net_up():
@@ -5168,6 +5193,15 @@ def selftest():
     _patch("s5", pid=os.getpid())                    # viva: la está transcribiendo este proceso
     assert list(retryable_sessions()) == []
     os.remove(spath("s5")); os.remove(chan_path("s5", "loop"))
+    # 22/10: se cerró el widget entre la transcripción y el .wav; quedaron los canales
+    store_session({"id": "s5b", "status": "done", "stage": "Resumiendo…", "pid": os.getpid()})
+    write_mono(chan_path("s5b", "mic"), np.zeros(SR, "float32"))
+    assert not _audio_huerfano(load_session("s5b")), "la está resumiendo: no se toca"
+    _patch("s5b", stage=None)
+    assert _audio_huerfano(load_session("s5b"))
+    cerrar_audio("s5b", [chan_path("s5b", "mic")], True)
+    assert wav_frames(os.path.join(NOTAS, "s5b.wav")) == SR and not _audio_huerfano(load_session("s5b"))
+    os.remove(spath("s5b")); os.remove(os.path.join(NOTAS, "s5b.wav"))
     logging.disable(logging.CRITICAL)     # el hilo que arranca falla (wav de juguete) y logea
     assert api.retry_transcription("s4")["ok"] is True           # a mano siempre se puede
     assert load_session("s4")["retries"] == 0                    # y le devuelve los intentos

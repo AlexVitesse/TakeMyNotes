@@ -3,6 +3,14 @@
 Formato: [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/).
 El detalle y el *por qué* de cada decisión están en los mensajes de commit (`git log`).
 
+## [Sin publicar]
+
+### Corregido
+
+- **Audio roto si se cerraba el widget justo al terminar de transcribir**: quedaba un `.wav` de
+  0 bytes y los canales crudos para siempre. Ahora el barrido automático termina el `.wav` y
+  borra los canales (`docs/reunion-2026-10-22.md`).
+
 ## [1.0006] — 2026-10-21
 
 Fase 5 (`docs/plan-2026-10-21.md`): quién habla en Zoom, preguntas en vivo y capturas en
