@@ -201,14 +201,27 @@ pesando. Rust queda para cuando haya algo que medir que no sea arranque de Power
 
 ## Instrucciones, en orden
 
-1. ~~Hallazgos 1 y 2~~: aplicados y con selftest en verde. Commit en `fase-5-quien-habla`
-   (por ejemplo «Pregunta en vivo: leer solo la cola del .wav»). No hace falta subir la versión:
-   1.0006 todavía no se publicó.
-2. Probar en la reunión de Zoom de hoy (17:00) **tal como está**, para tener la línea base del
-   borde a resolución completa.
-3. Después de esa reunión, aplicar R1, R2 y R3 (paso 1), correr `--selftest` y `check_ui.js`,
-   y commitear («Quién habla: a media resolución y cada 2 s»).
-4. Probar Meet y Teams el 22/10 con eso puesto; de ahí salen el color del borde de cada app y
-   lo que expone UIA. Luego R3 (paso 2).
-5. Seguir con «Lo que falta» del plan: tabla F4.0 de `docs/pruebas.md` y la PR a `main`.
-6. Rust: no. Si el OCR pesa después de R1 a R3, pasar a los paquetes `winrt` de Python.
+Estado al 21/10, 20:45.
+
+1. ~~Hallazgos 1 y 2~~: **hecho** en `4a5b628` («Pregunta en vivo: leer solo la cola del .wav»),
+   junto con esta auditoría. No hace falta subir la versión: 1.0006 todavía no se publicó.
+2. ~~Probar en la reunión de Zoom de hoy (17:00) tal como está~~: no se sabe si se hizo antes
+   de aplicar R1. Si no hay línea base, la prueba del paso 4 la reemplaza.
+3. ~~R1, R2 y R3 (paso 1)~~: **hecho** en `146fff0` («Quién habla: a media resolución y cada
+   2 s»), con `--selftest` y `check_ui.js` en verde:
+   - R1: `_speakers` duerme 2 s y pasa `speaking_rect` sobre `[::2, ::2]`, y luego escala el
+     rectángulo ×2. Selftest: el assert a 1/2 y `range(150)` en la prueba del hilo.
+   - R2: caché de `tile_name` a 300 s (y el comentario `ponytail:` dice 5 min).
+   - R3 (paso 1): `uia_probe(muestras=60, tope=30)`; README y `pruebas.md` dicen ~30 s.
+   - Nada subido a GitHub.
+4. **Falta. Probar en una reunión real el 22/10** (Zoom, Meet o Teams) con esto puesto:
+   - En el log tiene que seguir apareciendo `hablando: '…'` con el nombre bien. Si deja de
+     aparecer, el borde se pierde a 1/2: volver a resolución completa en `_speakers` y quedarse
+     solo con el `sleep(2)`.
+   - En Meet y Teams, anotar el color del borde de cada app y lo que expone UIA (`uia: …`).
+5. **Falta. R3 (paso 2)**, después del punto 4: quitar `uia_probe` de `_screen_tick`, o
+   condicionarla a `"uia_probe": true` en `settings.json`, para que `debug` no le cueste nada a
+   la reunión.
+6. **Falta.** Seguir con «Lo que falta» del plan: la tabla F4.0 de `docs/pruebas.md` y la PR
+   a `main`.
+7. Rust: no. Si el OCR pesa después de R1 a R3, pasar a los paquetes `winrt` de Python.
