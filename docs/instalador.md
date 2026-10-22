@@ -6,7 +6,9 @@
 build.bat
 ```
 
-1. Crea `.venv` si no existe e instala `requirements.txt` + PyInstaller 6.21.0.
+1. Crea `.venv` si no existe e instala `requirements.txt` + PyInstaller 6.21.0. `pywebrtc-audio`
+   trae su propia DLL (`pywebrtc_audio.libs`, de delvewheel) y PyInstaller la empaqueta sin
+   flags extra: probado el 22/10 con `--selftest` sobre el `.exe`.
 2. Genera `dist\TakeMyNotes.exe` (un solo archivo, sin consola).
 3. Si encuentra **Inno Setup 6** (`ISCC.exe` en `Program Files (x86)`, `Program Files` o
    `%LOCALAPPDATA%\Programs`), compila `installer.iss` y deja

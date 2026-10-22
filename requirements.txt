@@ -7,4 +7,6 @@ openai==1.99.1           # solo para Gemini: su endpoint es compatible con el de
                           # pero el SDK de groq arma otra ruta y le devuelve 404
 pywebview==6.2.1
 pillow==12.1.0            # ImageGrab (capturas del widget) y la imagen del icono de la bandeja
+pywebrtc-audio==0.2.0     # WebRTC AEC3: quita del micro el eco de los auriculares (aec_mic).
+                          # Trae su DLL en pywebrtc_audio.libs; PyInstaller la ve solo
 pystray==0.19.5           # icono en la bandeja: el widget no tiene botón en la barra de tareas

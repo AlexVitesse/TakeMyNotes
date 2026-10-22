@@ -42,7 +42,15 @@ Con **Identificar hablantes** activo, micro → «Yo» (o tu nombre) y loopback 
 paralelo; se salta el canal que quedó mudo. Si está apagado, se transcribe la mezcla sin
 etiquetas.
 
-**Eco** (`drop_echo`): con parlantes, el micro repite lo que dicen los demás. Se descarta la copia
+**Eco, en el audio** (`aec_mic`): antes de Whisper, si los dos canales tienen voz, el micro pasa
+por WebRTC AEC3 (`pywebrtc-audio`) con el loopback de referencia y se transcribe
+`_<id>_micaec.wav`. Con auriculares el micro capta lo que sale por ellos (46 % de eco el 22/10).
+El micro se atrasa `AEC_LAG_MS` antes del AEC, porque AEC3 solo cancela lo que llega después de
+la referencia, y se recorta a la salida. Si el paquete falta o falla, se sigue con el micro crudo.
+También el `.wav` de auditoría se mezcla con el micro limpio. Ver
+[plan-2026-10-22.md](plan-2026-10-22.md).
+
+**Eco, en el texto** (`drop_echo`): con parlantes, el micro repite lo que dicen los demás. Se descarta la copia
 del micro comparando intervalos de tiempo y palabras. Si casi todo el micro era eco y no aporta
 nada propio, se queda solo el loopback, sin etiquetas, con un aviso.
 

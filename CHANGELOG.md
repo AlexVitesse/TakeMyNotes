@@ -5,11 +5,23 @@ El detalle y el *por qué* de cada decisión están en los mensajes de commit (`
 
 ## [Sin publicar]
 
+### Agregado
+
+- **Eco con auriculares, quitado del audio**: antes de transcribir, el micro pasa por WebRTC
+  AEC3 con el audio de la PC como referencia. Con un headset, el micro capta lo que suena en
+  los auriculares (46 % de eco el 22/10). Reemplaza el silenciado por energía del `.wav` de
+  auditoría, que borraba la voz propia al hablar encima de otro. Falta medirlo en una reunión
+  real (`docs/plan-2026-10-22.md`, E3).
+- **Modo diagnóstico**: guarda los canales del micro y del loopback, y anota en el log cada
+  frase descartada como eco, con su par. `tools/eco.py` mide sobre ese par el retardo y cuánto
+  baja el eco.
+
 ### Corregido
 
 - **Audio roto si se cerraba el widget justo al terminar de transcribir**: quedaba un `.wav` de
   0 bytes y los canales crudos para siempre. Ahora el barrido automático termina el `.wav` y
-  borra los canales (`docs/reunion-2026-10-22.md`).
+  borra los canales (`docs/reunion-2026-10-22.md`). Si también se cierra durante ese rescate,
+  el barrido siguiente lo vuelve a tomar.
 
 ## [1.0006] — 2026-10-21
 
