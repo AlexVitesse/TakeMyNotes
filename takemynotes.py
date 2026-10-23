@@ -3789,9 +3789,11 @@ class Widget:
         return True
 
     def _busy(self):
-        """Hay algo que el usuario tiene que ver: no se pliega."""
+        """Hay algo que el usuario tiene que ver: no se pliega. Transcribir no cuenta: tarda
+        minutos y estorbaba encima de la reunión siguiente (23/10). Se asoma al empezar y al
+        terminar, porque `jobs` está en las novedades de _loop."""
         return bool(self.idle == "warn" or self._no_signal() or self.label or self._pressed
-                    or self.pause_t0 or self.jobs
+                    or self.pause_t0
                     or (self.notes_win and self.notes_win.winfo_viewable()))
 
     def _unfold(self):
@@ -6294,6 +6296,9 @@ def selftest():
     w.idle = "warn"; w._fold(); assert w._open == 1 and not w._anim, "ocupado no se pliega"
     w.idle = ""; w._fold(); assert w._anim, "limpio sí"
     w._animate(0, instant=True); assert w._open == 0
+    w.jobs = 1; w._animate(1, instant=True); w._fold()
+    assert w._anim, "transcribiendo también se pliega"
+    w.jobs = 0; w._animate(0, instant=True)
     w._animate(1, instant=True); w._pinned = True
     w._fold(); assert w._open == 1 and not w._anim, "fijado nunca"
     w._pinned = False

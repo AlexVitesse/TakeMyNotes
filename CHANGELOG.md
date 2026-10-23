@@ -22,6 +22,8 @@ El detalle y el *por qué* de cada decisión están en los mensajes de commit (`
 
 ### Corregido
 
+- **El widget se queda abierto mientras transcribe**: ahora se asoma al empezar y al
+  terminar, y se pliega en medio. Un acta lenta lo dejaba minutos encima de la pantalla.
 - **La lectura de pantalla no corría desde el 08/10**: dos funciones sumaban al mismo contador y
   la que mira la reunión no llegaba nunca a su turno. No andaban el «¿grabo?» al abrir una
   reunión, la lista de participantes, el nombre real tras la antesala de Teams ni la sonda de
