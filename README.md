@@ -305,6 +305,9 @@ Con la lectura de pantalla, el modo diagnóstico anota además lo que sirve para
 reuniones nueva: `reunión en pantalla: '…'` (el nombre detectado), `participantes en pantalla`,
 `hablando: '…'` cada vez que cambia el borde, y una vez por grabación, al minuto, la **sonda de
 UIA** (`uia: …`): lo que la ventana de la reunión expone a un lector de pantalla durante ~30 s.
+Si pasa un minuto sin borde de «hablando» (alguien comparte pantalla), guarda la ventana de la
+reunión en `notas/.app/<sesión>_spkNN.png` y lo anota como `sin borde 60 s: …`. Son capturas de lo
+que comparten los demás: borrarlas a mano, con los canales, al apagar el modo diagnóstico.
 
 `chat_model` existe porque los catálogos cambian sin avisar —Groq retiró `llama-3.3-70b-versatile`
 de un día para otro— y porque **la cuota gratuita de Gemini es por modelo**: agotado

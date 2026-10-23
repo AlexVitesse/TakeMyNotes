@@ -15,8 +15,21 @@ El detalle y el *por qué* de cada decisión están en los mensajes de commit (`
 - **Modo diagnóstico**: guarda los canales del micro y del loopback, y anota en el log cada
   frase descartada como eco, con su par. `tools/eco.py` mide sobre ese par el retardo y cuánto
   baja el eco.
+- **Capturas de la reunión cuando no se ve quién habla** (modo diagnóstico): tras 60 s sin el
+  borde de «hablando», guarda la ventana de la reunión en `notas/.app/<sesión>_spkNN.png` (6 como
+  mucho, una cada 5 min). Es la evidencia para arreglar quién habla con pantalla compartida
+  (`docs/plan-2026-10-23.md`, H3).
 
 ### Corregido
+
+- **La lectura de pantalla no corría desde el 08/10**: dos funciones sumaban al mismo contador y
+  la que mira la reunión no llegaba nunca a su turno. No andaban el «¿grabo?» al abrir una
+  reunión, la lista de participantes, el nombre real tras la antesala de Teams ni la sonda de
+  UIA. Quién habla sí, porque va aparte.
+- **Quién habla, con la reunión minimizada o tapada**: con Zoom minimizado se le seguía
+  atribuyendo todo al último que habló; ahora queda como «nadie». La ventana se captura ella
+  misma (`PrintWindow`), así que se lee aunque otra la tape. Si eso falla y se recorta del
+  escritorio, un borde verde de otra app ya no se toma por un mosaico.
 
 - **Audio roto si se cerraba el widget justo al terminar de transcribir**: quedaba un `.wav` de
   0 bytes y los canales crudos para siempre. Ahora el barrido automático termina el `.wav` y

@@ -353,12 +353,11 @@ def grab_png(path, hwnd=None):
     grab_image(hwnd).save(path)
 
 
-def grab_image(hwnd=None):
-    """Captura de todo el escritorio (o solo de la ventana `hwnd`), en memoria. all_screens: con dos
-    monitores el default agarra solo el primario. El contexto de DPI se pone y se saca en este
-    mismo hilo porque el proceso del widget a propósito NO es DPI-aware (ver set_dpi_aware): sin
-    esto Windows le miente el tamaño de la pantalla y la captura sale escalada y borrosa."""
-    from PIL import ImageGrab
+@contextmanager
+def dpi_aware():
+    """El contexto de DPI se pone y se saca en este mismo hilo porque el proceso del widget a
+    propósito NO es DPI-aware (ver set_dpi_aware): sin esto Windows le miente el tamaño de la
+    pantalla, y la captura sale escalada y borrosa, o los puntos de la pantalla corridos."""
     u, old = ctypes.windll.user32, None
     try:
         u.SetThreadDpiAwarenessContext.restype = ctypes.c_void_p
@@ -367,6 +366,79 @@ def grab_image(hwnd=None):
     except Exception:            # Windows < 1703: sale a la resolución virtualizada y listo
         log.warning("captura sin DPI awareness", exc_info=True)
     try:
+        yield
+    finally:
+        if old:
+            u.SetThreadDpiAwarenessContext(old)
+
+
+def covered(hwnd, rect):
+    """¿Otra app tapa el centro de `rect` (x, y, w, h, en píxeles de la ventana `hwnd`)? Se compara
+    el proceso y no la ventana: Zoom pinta en ventanas hijas y paneles propios, que no tapan."""
+    u = ctypes.windll.user32
+    u.WindowFromPoint.argtypes, u.WindowFromPoint.restype = [wintypes.POINT], wintypes.HWND
+    with dpi_aware():
+        r = wintypes.RECT()
+        u.GetWindowRect(hwnd, ctypes.byref(r))
+        x, y, w, h = rect
+        top = u.WindowFromPoint(wintypes.POINT(r.left + x + w // 2, r.top + y + h // 2))
+    pids = []
+    for h_ in (hwnd, top):
+        pid = wintypes.DWORD()
+        u.GetWindowThreadProcessId(h_, ctypes.byref(pid))
+        pids.append(pid.value)
+    return pids[0] != pids[1]
+
+
+def print_window(hwnd):
+    """La ventana `hwnd` pintada por ella misma (PrintWindow con PW_RENDERFULLCONTENT): sale
+    aunque otra la tape. Probado con Zoom el 23/10, tapado por el navegador: entera en 0,1 s.
+    -> Image (con info["pw"]) o None si no se pudo o salió negra (lo que dibuja con la GPU)."""
+    from PIL import Image
+    u, g = ctypes.windll.user32, ctypes.windll.gdi32
+    vp = ctypes.c_void_p
+    for f, a in ((u.GetWindowDC, [wintypes.HWND]), (g.CreateCompatibleDC, [vp]),
+                 (g.CreateCompatibleBitmap, [vp, ctypes.c_int, ctypes.c_int]),
+                 (g.SelectObject, [vp, vp])):
+        f.argtypes, f.restype = a, vp
+    u.PrintWindow.argtypes = [wintypes.HWND, vp, ctypes.c_uint]
+    u.ReleaseDC.argtypes = [wintypes.HWND, vp]
+    g.GetBitmapBits.argtypes = [vp, ctypes.c_long, vp]
+    g.DeleteObject.argtypes = g.DeleteDC.argtypes = [vp]
+    with dpi_aware():
+        r = wintypes.RECT()
+        u.GetWindowRect(hwnd, ctypes.byref(r))
+        w, h = r.right - r.left, r.bottom - r.top
+        if r.left <= -30000 or w <= 0 or h <= 0:          # minimizada
+            return None
+        wdc = u.GetWindowDC(hwnd)
+        dc, bm = g.CreateCompatibleDC(wdc), g.CreateCompatibleBitmap(wdc, w, h)
+        try:
+            g.SelectObject(dc, bm)
+            ok = u.PrintWindow(hwnd, dc, 2)               # 2 = PW_RENDERFULLCONTENT
+            buf = ctypes.create_string_buffer(w * h * 4)
+            g.GetBitmapBits(bm, len(buf), buf)
+        finally:
+            g.DeleteObject(bm); g.DeleteDC(dc); u.ReleaseDC(hwnd, wdc)
+    if not ok:
+        return None
+    im = Image.frombuffer("RGB", (w, h), buf.raw, "raw", "BGRX", 0, 1)
+    if max(b[1] for b in im.getextrema()) < 10:
+        return None
+    im.info["pw"] = True
+    return im
+
+
+def grab_image(hwnd=None):
+    """Captura de todo el escritorio (o solo de la ventana `hwnd`), en memoria. all_screens: con dos
+    monitores el default agarra solo el primario. La ventana sale con print_window, aunque esté
+    tapada; si no se pudo, recortada del escritorio (y entonces lo que la tape sale encima)."""
+    from PIL import ImageGrab
+    u = ctypes.windll.user32
+    im = hwnd and print_window(hwnd)
+    if im:
+        return im
+    with dpi_aware():
         im = ImageGrab.grab(all_screens=True)
         if hwnd:
             r = wintypes.RECT()
@@ -376,9 +448,6 @@ def grab_image(hwnd=None):
             vx, vy = u.GetSystemMetrics(76), u.GetSystemMetrics(77)   # origen del escritorio
             im = im.crop((r.left - vx, r.top - vy, r.right - vx, r.bottom - vy))
         return im
-    finally:
-        if old:
-            u.SetThreadDpiAwarenessContext(old)
 
 
 # ---------- lectura de pantalla (fase 4; opcional, «Leer la pantalla de la reunión») ----------
@@ -4052,25 +4121,46 @@ class Widget:
             out["speakers"] = [[round(t, 1), n] for t, n in self.rec_speakers]
         return out
 
-    def _speakers(self, sid):
+    def _speakers(self, sid, sin_borde_s=60):
         """5.3: mientras se graba `sid`, cada ~2 s, qué mosaico tiene el borde de «hablando» en
         la ventana de la reunión. Solo se pasa OCR cuando el borde está en un lugar nuevo, así
         que casi siempre son ~100 ms de numpy. Anota un punto solo cuando cambia quién habla.
+        Con `debug`, `sin_borde_s` seguidos sin borde dejan una captura de la ventana en
+        notas/.app/<sid>_spkNN.png: es la evidencia para la pantalla compartida (H3a, 23/10).
         # ponytail: el nombre se recuerda por posición del mosaico 5 min; si la app reordena los
         # mosaicos en ese rato, el nombre puede salir corrido hasta el siguiente OCR."""
         cache, last = {}, None
+        sin_borde, n_spk, ult_spk = 0, 0, 0
         while self.recording and self.rec_id == sid:
             time.sleep(2)                     # cada 2 s: name_speakers mira solapes, no instantes
             m = meeting_now()
-            if self.pause_t0 or not m:
+            if self.pause_t0:
                 continue
-            t = self._elapsed()
+            t, r, im = self._elapsed(), None, None
             try:
-                im = grab_image(m[0]).convert("RGB")
-                r = speaking_rect(np.asarray(im)[::2, ::2])   # a 1/2: 4 veces menos numpy
-                r = tuple(v * 2 for v in r) if r else None    # de vuelta a píxeles reales
+                if m:
+                    im = grab_image(m[0])
+                    pw, im = im.info.get("pw"), im.convert("RGB")
+                    r = speaking_rect(np.asarray(im)[::2, ::2])   # a 1/2: 4 veces menos numpy
+                    r = tuple(v * 2 for v in r) if r else None    # de vuelta a píxeles reales
+                    # recortada del escritorio, otra app encima: su verde no es un mosaico
+                    if r and not pw and covered(m[0], r):
+                        r = None
+                    if r or not log.isEnabledFor(logging.DEBUG):
+                        sin_borde = 0
+                    elif not sin_borde:
+                        sin_borde = time.time()
+                    elif (time.time() - sin_borde >= sin_borde_s and n_spk < 6
+                          and time.time() - ult_spk > 300
+                          and (pw or not covered(m[0], (0, 0, *im.size)))):
+                        n_spk, ult_spk = n_spk + 1, time.time()
+                        p = os.path.join(NOTAS, f"{sid}_spk{n_spk:02d}.png")
+                        im.resize((im.width // 2, im.height // 2)).save(p)
+                        log.debug("sin borde %.0f s: %s", sin_borde_s, os.path.basename(p))
             except Exception:                 # minimizada, o se cerró justo ahora
-                continue
+                pass
+            # sin reunión a la vista se anota «nadie» (una vez): antes se seguía de largo y el
+            # último que hablaba se quedaba con todo lo que venía (hallazgo 5 del 22/10)
             name = ""
             if r:
                 k = tuple(v // 8 for v in r)
@@ -4187,7 +4277,8 @@ class Widget:
             except OSError:
                 pass
             return self._show()
-        self._ticks += 1
+        # sin sumar: _ticks lo sube _screen_tick en el mismo loop. Con los dos sumando, el
+        # `% 10` de _screen_tick caía siempre en impar y la lectura de pantalla no corría
         if self._ticks % 4 or not self.root.winfo_viewable():
             return
         if screen_area() != self._area:
@@ -4620,7 +4711,9 @@ class Api:
         caps = [lib_path(e["file"]) for e in s.get("events") or [] if e.get("file")]
         for p in [os.path.join(NOTAS, f"{sid}.wav"), os.path.join(NOTAS, f"{sid}.md"),
                   *(chan_path(sid, w) for w in CANALES),
-                  *(os.path.join(NOTAS, f"{sid}_{w}.wav") for w in CANALES)] + caps:  # debug
+                  *(os.path.join(NOTAS, f"{sid}_{w}.wav") for w in CANALES),          # debug
+                  *(os.path.join(NOTAS, f) for f in os.listdir(NOTAS)
+                    if f.startswith(f"{sid}_spk"))] + caps:                          # debug
             try:
                 _aguanta(os.remove, p)    # la ventana pudo estar sirviéndola recién
             except OSError:   # no existe, o lo está leyendo la transcripción: esa los borra al
@@ -5301,7 +5394,9 @@ def selftest():
     dbg = os.path.join(NOTAS, "s5b_mic.wav")
     assert os.path.exists(dbg) and not os.path.exists(chan_path("s5b", "mic"))
     assert not _audio_huerfano(load_session("s5b"))
+    spk = os.path.join(NOTAS, "s5b_spk01.png"); open(spk, "wb").close()   # H3a, 23/10
     assert api.delete_session("s5b")["ok"] and not os.path.exists(dbg), "borrar se lo lleva"
+    assert not os.path.exists(spk), "y las capturas sin borde"
     assert not os.path.exists(os.path.join(NOTAS, "s5b.wav"))
     logging.disable(logging.CRITICAL)     # el hilo que arranca falla (wav de juguete) y logea
     assert api.retry_transcription("s4")["ok"] is True           # a mano siempre se puede
@@ -6003,6 +6098,11 @@ def selftest():
     w._screen_tick(); assert w.label == ASK_MSG and w._meeting == (1, "OFICINA")
     w._clear(ASK_MSG); w._asked = 0; w._ticks = 9
     w._screen_tick(); assert w.label == "", "la misma reunión no vuelve a preguntar"
+    w._ticks, w._meeting = 0, None                     # como en _loop: los dos ticks juntos
+    for _ in range(10):
+        w._screen_tick(); w._keep_visible()
+    assert w._meeting == (1, "OFICINA"), "en el loop, _screen_tick no llega a mirar"
+    w._clear(ASK_MSG)
     w._screen, w.recording = False, grabando; globals()["meeting_now"] = real_now
     # F4.4: los nombres de los mosaicos, sin la interfaz ni el ruido de una sola muestra
     assert names_in(["Zoom", "Workplace", "Meeting", "Jonathan Renteria Quintos's scree",
@@ -6049,19 +6149,46 @@ def selftest():
     assert w._extra() == {"participants": ["Ana Ruiz", "Juan Alberto Ruiz", "Pedro Paz"],
                           "speakers": [[3.0, "Ana Ruiz"], [9.0, ""], [12.0, "Juan Alberto Ruiz"]]}
     w.rec_speakers = []; w.rec_people.clear(); w.rec_samples = 0
-    real_grab, real_mn = globals()["grab_image"], globals()["meeting_now"]      # el hilo entero
+    real_grab, real_mn, real_cov = (globals()[k] for k in ("grab_image", "meeting_now", "covered"))
+    tapada = [False]
     globals()["grab_image"], globals()["meeting_now"] = (lambda h=None: pant), (lambda: (1, "z"))
+    globals()["covered"] = lambda h, r: tapada[0]
     rec_, rid_, t0_ = w.recording, w.rec_id, w.t0
     w.recording, w.rec_id, w.t0, w.pause_t0 = True, "spk", time.time() - 5, 0
     hilo = threading.Thread(target=w._speakers, args=("spk",)); hilo.start()
-    for _ in range(150):
-        if w.rec_speakers:
+
+    def hasta(n):
+        for _ in range(150):
+            if len(w.rec_speakers) >= n:
+                return
+            time.sleep(0.1)
+    hasta(1)
+    globals()["meeting_now"] = lambda: None            # Zoom minimizado: no se arrastra a Sophia
+    hasta(2)
+    globals()["meeting_now"] = lambda: (1, "z"); hasta(3)
+    tapada[0] = True; hasta(4)                         # otra app encima con el mismo verde: nadie
+    w.recording = False; hilo.join(10)
+    assert [n for _, n in w.rec_speakers] == ["Sophia Martínez", "", "Sophia Martínez", ""] \
+        and w.rec_speakers[0][0] >= 5, w.rec_speakers
+    # H3a: con debug, sin borde un rato, queda la captura de la ventana (con print_window no hace
+    # falta que no esté tapada)
+    vacia = _I.new("RGB", (800, 450), (20, 20, 22)); vacia.info["pw"] = True
+    globals()["grab_image"] = lambda h=None: vacia
+    apply_debug({"debug": True})
+    w.recording = True
+    hilo = threading.Thread(target=w._speakers, args=("spk", 0)); hilo.start()
+    spk = os.path.join(NOTAS, "spk_spk01.png")
+    for _ in range(80):
+        if os.path.exists(spk):
             break
         time.sleep(0.1)
-    w.recording = False; hilo.join(10)
-    assert [n for _, n in w.rec_speakers] == ["Sophia Martínez"] and w.rec_speakers[0][0] >= 5, \
-        w.rec_speakers
-    globals()["grab_image"], globals()["meeting_now"] = real_grab, real_mn
+    w.recording = False; hilo.join(10); apply_debug({})
+    assert os.path.exists(spk), "sin borde: la captura"
+    with _I.open(spk) as f_:
+        assert f_.size == (400, 225), f_.size
+    os.remove(spk)
+    globals()["grab_image"], globals()["meeting_now"], globals()["covered"] = \
+        real_grab, real_mn, real_cov
     w.recording, w.rec_id, w.t0, w.rec_speakers = rec_, rid_, t0_, []
     assert "PARTICIPANTES EN PANTALLA: Eric Vazqu, Ana Ruiz" in cuando(
         {"id": "20260930_101500", "participants": ["Eric Vazqu", "Ana Ruiz"]})
@@ -6128,6 +6255,11 @@ def selftest():
     if barra:
         sal = uia_probe(barra, muestras=2, tope=10)
         assert sal[:1] and sal[0].startswith("===") and any("muestra 2" in x for x in sal), sal[:5]
+        # H4: las llamadas de Win32 de verdad, sobre la barra de tareas. Si está tapada o no
+        # depende de lo que haya en pantalla (un aviso encima): solo que respondan
+        im_ = print_window(barra)
+        assert im_ is None or (im_.info["pw"] and im_.width > 0)
+        assert covered(barra, (5, 5, 0, 0)) in (True, False)
     # 9b: «¿grabo?» con contadores falsos (bloques con voz del monitor)
     assert not meeting_hint(0, 30), "voz solo en la PC (un video) no avisa"
     assert meeting_hint(20, 0) and not meeting_hint(19, 0)
