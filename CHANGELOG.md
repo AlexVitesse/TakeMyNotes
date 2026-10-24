@@ -22,6 +22,9 @@ El detalle y el *por qué* de cada decisión están en los mensajes de commit (`
 
 ### Corregido
 
+- **El acta fallaba con Groq en reuniones de más de ~20 min** (413, «Request too large») cuando
+  Gemini no respondía: el último paso medía solo el texto y no las instrucciones ni las notas.
+  Ahora mide el request entero y, si no entra, resume los resúmenes otra vez.
 - **El widget se queda abierto mientras transcribe**: ahora se asoma al empezar y al
   terminar, y se pliega en medio. Un acta lenta lo dejaba minutos encima de la pantalla.
 - **La lectura de pantalla no corría desde el 08/10**: dos funciones sumaban al mismo contador y

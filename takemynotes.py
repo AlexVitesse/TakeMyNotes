@@ -1857,10 +1857,13 @@ def _summarize(client, notes, transcript, progress=None, when=""):
     trozo = getattr(client, "trozo", CHAT_CHARS)
     parts = split_text(transcript, trozo)
     cab = f"FECHA DE LA REUNIÓN: {when}\n\n" if when else ""
+    # El request del acta lleva SUM_SYS (~6k chars) y las notas además del texto: el que tiene
+    # que caber en trozo es el request entero. Contar solo el texto dio 413 (8062 de 8000) el 23/10.
+    cabe = lambda x: len(SUM_SYS) + len(cab) + len(notes or "") + len(x) + 80 <= trozo
     def step(i, n):
         if progress:
             progress(i, n)
-    if len(parts) <= 1:
+    if cabe(transcript):
         step(1, 1)
         return chat(client, SUM_SYS, f"{cab}NOTAS:\n{notes}\n\nTRANSCRIPCIÓN:\n{transcript}")
     # A cada tramo le llegan las notas (suelen ser <1000 chars y dicen qué buscar) y las líneas
@@ -1879,7 +1882,7 @@ def _summarize(client, notes, transcript, progress=None, when=""):
     joined = "\n\n".join(outs)
     # Reunión larguísima: ni los resúmenes de los tramos entran en un request. Se resumen otra vez
     # por el mismo camino; la guarda es que hayan encogido, si no esto no terminaría nunca.
-    if len(joined) > trozo and len(joined) < len(transcript):
+    if not cabe(joined) and len(joined) < len(transcript):
         return _summarize(client, notes, joined, progress, when)
     return chat(client, SUM_SYS, f"{cab}NOTAS:\n{notes}\n\n"
                 "TRANSCRIPCIÓN (resúmenes de cada tramo, en orden):\n" + joined)
@@ -5693,6 +5696,14 @@ def selftest():
     assert calls[0]["max_completion_tokens"] == TRAMO_OUT and calls[-1]["max_completion_tokens"] == CHAT_OUT
     assert calls[0]["extra_body"] == {"reasoning_effort": "low"} and calls[-1]["extra_body"] is None
     assert final.startswith("FECHA DE LA REUNIÓN: 30/09/2026") and calls[0]["temperature"] == TEMP
+    # 23/10: lo que cabe en el acta se mide con SUM_SYS y las notas adentro, no solo el texto
+    for largo, n in ((60, 1), (100, 2)):
+        calls = []
+        fc = fake_chat(["- a", "TÍTULO: T\n\nacta"] if n == 2 else "TÍTULO: T\n\nacta", calls)
+        fc.trozo, fc.tramo_out, fc.modelo = len(SUM_SYS) + 150, TRAMO_OUT, CHAT
+        _summarize(fc, "", "x" * largo)
+        assert len(calls) == n, (largo, len(calls))
+        assert sum(len(m["content"]) for m in calls[-1]["messages"]) <= fc.trozo
     # el título viene en la primera línea del acta: un request menos
     assert split_title("TÍTULO: Junta de ventas\n\nQUIÉNES\n- x") == ("Junta de ventas", "QUIÉNES\n- x")
     assert split_title('**Título:** "Plan Q3".\nDECIDIDO') == ("Plan Q3", "DECIDIDO")
