@@ -545,8 +545,9 @@ function renderPane(){
       :`<div class="hint">Todavía no hay capturas de esta sesión. Se toman con el botón de la
           cámara del widget, mientras grabás.</div>`);
   }else if(tab==='summary'){
-    // la minuta también pone stage, pero el acta ya está: no hay por qué taparla
-    if(s.stage&&!/minuta/i.test(s.stage))p.innerHTML=spin(s.stage)
+    // la minuta y el acta provisoria que se rehace con Gemini también ponen stage, pero el
+    // acta ya está: no hay por qué taparla
+    if(s.stage&&!(s.summary&&/minuta|gemini/i.test(s.stage)))p.innerHTML=spin(s.stage)
       // transcribió y está resumiendo: sin esto parecía que no había nada que leer todavía
       +(s.status==='done'&&s.transcript?`<div class="hint aside">Mientras tanto, la transcripción
         ya está en <a onclick="setTab('transcript')">su pestaña</a>.</div>`:'');
@@ -554,6 +555,8 @@ function renderPane(){
     // falla, doSummary deja el error sin haber borrado nada
     else if(s.summary){p.className='content md';p.innerHTML=
       (s.sum_error?`<div class="warn">No se pudo rehacer: ${esc(s.sum_error)}</div>`:'')
+      +(s.acta_relevo?`<div class="warn">Acta provisoria, de ${esc(s.acta_relevo.modelo)}: Gemini
+        no respondió. Se rehace sola cuando vuelva, salvo que tildes acciones o hagas la minuta.</div>`:'')
       +md(s.summary,s.done||[])
       +`<div class="actions"><button class="pill ghost sm" onclick="copyText(cur.summary,'Acta copiada ✓')">⧉ Copiar acta</button>
         <button class="pill ghost sm" onclick="doSummary()"

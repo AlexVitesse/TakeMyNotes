@@ -20,8 +20,18 @@ El detalle y el *por qué* de cada decisión están en los mensajes de commit (`
   mucho, una cada 5 min). Es la evidencia para arreglar quién habla con pantalla compartida
   (`docs/plan-2026-10-23.md`, H3).
 
+- **Acta provisoria, rehecha sola**: si Gemini está saturado y el acta sale de gpt-oss, queda
+  marcada como provisoria en la ventana. El barrido automático la rehace con Gemini a los 10 min,
+  30 min y 2 h. No la toca si ya tildaste acciones o hiciste la minuta.
+- **El acta tiene secciones PEDIDOS y CIFRAS**: lo que se pidió, con la respuesta, y los números
+  que se dieron. Un «sí se puede» ya no cuenta como decisión, y las muletillas («¿se acuerdan?»)
+  no salen como preguntas abiertas.
+
 ### Corregido
 
+- **Una reunión larga se quedaba sin acta** (413 al resumir los resúmenes de los tramos con
+  Groq): ahora el tramo que no entra se parte en dos y se sigue. Gemini espera hasta 240 s antes
+  de pasar al relevo; antes eran 180 s, y un acta buena había tardado 166 s.
 - **El acta fallaba con Groq en reuniones de más de ~20 min** (413, «Request too large») cuando
   Gemini no respondía: el último paso medía solo el texto y no las instrucciones ni las notas.
   Ahora mide el request entero y, si no entra, resume los resúmenes otra vez.

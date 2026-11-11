@@ -73,6 +73,15 @@ el primero falla (cuota del día, key mala, caída).
   - en Groq, tope de salida `TRAMO_OUT` (2048) y `reasoning_effort="low"` para gpt-oss: Groq
     cuenta entrada **más** tope de salida contra los 8 000 tokens por minuto, y con 4096 cada tramo
     esperaba ~55 s al siguiente.
+  - si un tramo da **413** igual (los caracteres son solo una estimación de los tokens, y los
+    resúmenes de tramos llevan más tokens por carácter que lo hablado), ese tramo se parte en dos
+    y se sigue. Uno de menos de 2 000 caracteres no se parte más: el error sube.
+- **Acta provisoria:** si el acta salió del relevo (gpt-oss) y el preferido es Gemini, la sesión
+  guarda `acta_relevo: {modelo, n, t}`. El barrido de `auto_retry` la rehace **solo con Gemini**
+  a los 10 min, 30 min y 2 h (`REHACER`); si sale, `store_summary` pisa el acta y borra la marca.
+  No se rehace si el usuario tildó acciones (`done`) o hizo la minuta. La ventana muestra el aviso
+  «Acta provisoria, de …» mientras tenga la marca. `con_relevo` deja en `client.respondio` qué
+  modelo contestó, que es de donde sale la marca (`marca_relevo`).
 - El acta recibe la **fecha** (`cuando()`: `30/09/2026 10:15 (miércoles)`) para pasar «el
   viernes» a fecha absoluta.
 - Todas las llamadas van con `temperature` = 0.3 (`TEMP`): es extracción, no escritura creativa.

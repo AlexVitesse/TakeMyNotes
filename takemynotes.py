@@ -1550,7 +1550,7 @@ def chat_client(st=None):
         # eligió un modelo de Groq (openai/gpt-oss-120b) teniendo las dos keys: Groq resume y
         # Gemini queda de relevo, con su modelo por defecto
         from openai import OpenAI
-        g = OpenAI(api_key=st["gemini_key"], base_url=GEMINI_URL, max_retries=0, timeout=180)
+        g = OpenAI(api_key=st["gemini_key"], base_url=GEMINI_URL, max_retries=0, timeout=240)
         g.modelo, g.trozo, g.tope, g.tramo_out, g.relevo = GEMINI_CHAT, GEMINI_CHARS, GEMINI_OUT, None, None
         c.modelo, c.relevo = elegido, g
         return c
@@ -1559,8 +1559,9 @@ def chat_client(st=None):
         # "/openai/v1/chat/completions" a la base_url y Gemini espera "/chat/completions".
         # Importado dentro para que quien no use Gemini no necesite el paquete.
         from openai import OpenAI
-        # timeout: sin él, un 503 de «demanda alta» tardó 5 minutos en llegar (08/10)
-        g = OpenAI(api_key=st["gemini_key"], base_url=GEMINI_URL, max_retries=0, timeout=180)
+        # timeout: sin él, un 503 de «demanda alta» tardó 5 minutos en llegar (08/10). 240 y no
+        # 180: un acta buena tardó 166 s (23/10) y varias se cortaron a los 180 (N1 del 10/11)
+        g = OpenAI(api_key=st["gemini_key"], base_url=GEMINI_URL, max_retries=0, timeout=240)
         g.modelo, g.trozo, g.tope = elegido or GEMINI_CHAT, GEMINI_CHARS, GEMINI_OUT
         g.tramo_out = None
         g.relevo = c if st.get("key") else None
@@ -1669,9 +1670,17 @@ EN RESUMEN: de 2 a 4 frases, sin bullets: de qué fue la reunión y cómo quedó
 importante, lo que sigue y lo que está trabado).
 DECIDIDO: solo lo que quedó zanjado (se elige, se aprueba, se descarta para siempre). Un elogio,
 una opinión o una descripción de cómo funciona algo no es una decisión, y lo que alguien va a
-hacer tampoco: eso va solo en ACCIONES. Las reglas que fija quien dirige ("tiene que ir
-comentado", "los IDs van de la 50 en adelante") son DECIDIDO, juntas en un solo bullet por tema;
-no son Propuesto.
+hacer tampoco: eso va solo en ACCIONES. Que algo SE PUEDE hacer ("sí se puede", "sí lo podemos
+incluir") no es una decisión: es la respuesta a un pedido, y va en PEDIDOS. Un ejemplo o una
+anécdota ("tiene que acudir seguridad" cuando hubo un incidente) tampoco. Las reglas que fija
+quien dirige ("tiene que ir comentado", "los IDs van de la 50 en adelante") son DECIDIDO, juntas
+en un solo bullet por tema; no son Propuesto.
+PEDIDOS: lo que alguien (sobre todo el cliente) pidió o preguntó si se puede, un bullet por
+pedido con la respuesta que recibió: "Alerta cuando usen el bypass - sí se puede, por correo o
+mensaje". Si la respuesta tuvo un pero ("hay que meter un sensor", "es una modificación más
+grande"), va el pero. Lo que alguien ya tomó como tarea va además en ACCIONES.
+CIFRAS: precios, cantidades, plazos y fechas que se dijeron, con su contexto, tal cual:
+"Implementación $30 mil por planta, pago único", "Licitación: abril o mayo". Sin cuentas propias.
 ACCIONES: solo lo que alguien dijo que va a hacer ("voy a", "te hago", "me toca") o lo que le
 pidieron y aceptó. El responsable es quien lo dijo, no de quien se habla. «Los demás» no es una
 persona, es la etiqueta del audio de la reunión: si por el contenido se sabe quién lo dijo, usá
@@ -1689,7 +1698,8 @@ en voz alta y nadie contestó, escritas para que se entiendan solas pero con sus
 formules preguntas propias sobre lo que no quedó claro, ni conviertas en pregunta un "lo tengo que
 ver con X" (eso es una acción) o un saludo ("¿qué están haciendo?"). Si después alguien la
 contestó, aunque sea más adelante, NO va. Una pregunta para guiar la charla ("¿puedes mostrar
-esto?", "¿qué es lo que hace?") tampoco.
+esto?", "¿qué es lo que hace?") tampoco, ni una muletilla o pregunta retórica ("¿se acuerdan?",
+"¿no?", "¿me explico?").
 OTROS PUNTOS: un bullet por cosa, empezando con **Propuesto:** (alguien lo planteó y nadie
 contestó), **Descartado:** (se propuso y se cayó; con el motivo si se dijo, y el rechazo puede
 venir mucho después de la propuesta) o **Ya entregado:** (se mostró o se dio por hecho; nunca lo
@@ -1701,7 +1711,9 @@ rol concreto y su lado (de quien convoca / del cliente) solo si alguien lo dijo.
 el nombre solo: no lo deduzcas. Si el mismo nombre viene escrito de dos formas (Eric / Arik),
 es una persona: va una vez. Empresas, productos, áreas, «Yo», «Los demás» y los tratamientos
 sueltos («Inge», «licenciado», «chicos») no son personas y no van. Si viene PARTICIPANTES EN PANTALLA, son nombres leídos de la
-pantalla (pueden venir cortados o ser títulos de ventana como «Google Docs»): usalos para
+pantalla (pueden venir cortados, ser títulos de ventana como «Google Docs» o etiquetas de un
+tablero compartido como «Cilindros Retirados»; si no aparece en la transcripción como alguien que
+habla o es nombrado, no es persona): usalos para
 nombrar bien a la gente y descartá lo que no sea una persona; los que solo estaban conectados van
 juntos en una última línea «También conectados: …». Las líneas PERSONAS de los tramos son materia
 prima para esta sección: no las copies en otra.
@@ -1719,7 +1731,9 @@ frase textual que lo delata: cómo se presentó, cómo lo llamaron, o un pedazo 
 use "ustedes/su" o "nosotros/nuestro". La frase, no una conclusión tuya. Sin frase no lo pongas.
 Si alguien enumera acuerdos ("uno... dos... tres..."), copiá la enumeración entera tal cual.
 Después, un bullet por cosa, cada uno marcado con DECIDIDO / PROPUESTO / DESCARTADO / YA
-ENTREGADO / PREGUNTA SIN RESPONDER / TAREA (con responsable, o SIN DUEÑO). Cada cosa con UNA
+ENTREGADO / PREGUNTA SIN RESPONDER / PEDIDO (lo que alguien pidió o preguntó si se puede, con la
+respuesta y su pero) / CIFRA (precio, cantidad, plazo, tal cual y con contexto) / TAREA (con
+responsable, o SIN DUEÑO). "Sí se puede" es PEDIDO, no DECIDIDO. Cada cosa con UNA
 sola marca: lo que alguien se llevó es TAREA, no además PROPUESTO ni DECIDIDO. PREGUNTA SIN
 RESPONDER solo si alguien la hizo en voz alta y en el tramo nadie la contestó: copiala entre
 comillas con sus palabras; una regla que fija quien dirige ("tiene que", "debe ir") es
@@ -1829,16 +1843,21 @@ def con_relevo(fn, client, *args):
     preferido no puede — cuota del día agotada, key mala, servicio caído — se repite el trabajo
     con el otro y la reunión termina con su acta igual.
     Se repite ENTERO y no desde donde falló, porque el troceo depende de cuánto le cabe a cada
-    uno: lo que Gemini resume de una pieza, Groq lo tiene que partir en tramos."""
+    uno: lo que Gemini resume de una pieza, Groq lo tiene que partir en tramos.
+    client.respondio queda con el modelo que contestó: el acta del relevo es provisoria (P2)."""
     try:
-        return fn(client, *args)
+        r = fn(client, *args)
+        client.respondio = getattr(client, "modelo", None)
+        return r
     except Exception as e:
         rel = getattr(client, "relevo", None)
         if rel is None:
             raise
         log.warning("%s no pudo (%s), repito con %s", getattr(client, "modelo", "?"),
                     str(e)[:80], getattr(rel, "modelo", "?"))
-        return fn(rel, *args)
+        r = fn(rel, *args)
+        client.respondio = getattr(rel, "modelo", None)
+        return r
 
 
 def summarize_text(client, notes, transcript, progress=None, when=""):
@@ -1869,12 +1888,24 @@ def _summarize(client, notes, transcript, progress=None, when=""):
     # A cada tramo le llegan las notas (suelen ser <1000 chars y dicen qué buscar) y las líneas
     # PERSONAS de los anteriores: sin eso, quién es quién se reiniciaba cada 12 000 caracteres.
     guia = f"NOTAS del usuario:\n{notes[:1500]}\n\n" if (notes or "").strip() else ""
-    outs, personas = [], []
-    for i, p in enumerate(parts, 1):      # secuencial a propósito: el límite es por minuto
-        step(i, len(parts) + 1)
+    outs, personas, i = [], [], 0
+    while i < len(parts):                 # secuencial a propósito: el límite es por minuto
+        p = parts[i]
+        step(i + 1, len(parts) + 1)
         previo = f"HASTA AHORA:\n{chr(10).join(personas)[:800]}\n\n" if personas else ""
-        o = chat(client, TRAMO_SYS, f"{guia}{previo}TRAMO:\n{p}",
-                 out=getattr(client, "tramo_out", None), effort="low")
+        try:
+            o = chat(client, TRAMO_SYS, f"{guia}{previo}TRAMO:\n{p}",
+                     out=getattr(client, "tramo_out", None), effort="low")
+        except Exception as e:
+            # 09/11: los resúmenes de los tramos llevan más tokens por carácter que lo hablado
+            # (nombres, cifras, bullets) y un tramo de 12k dio 413 al resumirlos otra vez. Los
+            # caracteres son una estimación de los tokens: si no alcanzó, ese tramo va en dos.
+            if getattr(e, "status_code", None) != 413 or len(p) < 2000:
+                raise
+            log.warning("tramo %d de %d caracteres no cabe (413): lo parto en dos", i + 1, len(p))
+            parts[i:i + 1] = split_text(p, len(p) // 2 + 1)
+            continue
+        i += 1
         outs.append(o)
         personas += [x.strip() for x in o.splitlines()
                      if x.strip().upper().startswith("PERSONAS") and x.strip() not in personas]
@@ -2391,6 +2422,55 @@ def _acta_huerfana(s):
             and bool(s.get("transcript") or s.get("notes")))
 
 
+# P2 (10/11): Gemini da 503 por minutos y el acta caía en gpt-oss para siempre. Ahora la del
+# relevo queda marcada (acta_relevo) y el barrido la rehace con Gemini solo, a estas esperas
+# desde el acta o el último intento. Tres y se deja: los 20 requests por día son de todos.
+# ponytail: una por barrido; con muchas marcadas y Gemini caído todo el día se gastan hasta 3
+# intentos cada una. Si eso pasa, un tope por día.
+REHACER = (600, 1800, 7200)
+REHACIENDO = "Rehaciendo el acta con Gemini…"
+
+
+def marca_relevo(c):
+    """{modelo, n, t} si el acta la escribió el relevo y el preferido era Gemini; si no, None.
+    Con un modelo de Groq elegido a propósito, gpt-oss no es provisorio: es la elección."""
+    r = getattr(c, "respondio", None)
+    if r and r != getattr(c, "modelo", None) and not es_de_groq(getattr(c, "modelo", CHAT)):
+        return {"modelo": r, "n": 0, "t": time.time()}
+    return None
+
+
+def _acta_mejorable(s, now=None):
+    """Acta provisoria que toca rehacer. No si el usuario ya trabajó sobre ella: las acciones
+    tildadas son índices de esta acta, y la minuta cita lo que dice."""
+    r = s.get("acta_relevo") or {}
+    n = r.get("n", 0)
+    return (bool(r) and bool(s.get("summary")) and not s.get("done") and not s.get("minuta")
+            and (not s.get("stage") or _stale(s)) and n < len(REHACER)
+            and (now or time.time()) - r.get("t", 0) >= REHACER[n])
+
+
+def rehacer_acta(sid):
+    """El acta provisoria otra vez, con Gemini solo: si sigue sin poder, no se gasta Groq en
+    otra de gpt-oss. Queda la provisoria y se anota el intento. -> True si salió."""
+    s = load_session(sid) or {}
+    try:
+        c = chat_client()
+        if es_de_groq(c.modelo):      # sacaron la key de Gemini: ya no hay con qué mejorarla
+            _patch(sid, acta_relevo=None, stage=None)
+            return False
+        c.relevo = None
+        text = summarize_text(c, s.get("notes", ""), s.get("transcript", ""), None, cuando(s))
+    except Exception as e:
+        log.warning("acta de %s: Gemini sigue sin poder (%s)", sid, str(e)[:80])
+        r = dict(s.get("acta_relevo") or {})
+        r.update(n=r.get("n", 0) + 1, t=time.time())
+        _patch(sid, acta_relevo=r, stage=None)
+        return False
+    store_summary(sid, text)          # sin relevo: borra la marca
+    return True
+
+
 def auto_retry(owner=None):
     """Sesiones que fallaron por red, o que quedaron a medias porque se cerró el proceso que las
     transcribía: se reintentan solas. Corre en el widget y en la ventana, así que cerrar el
@@ -2414,8 +2494,15 @@ def auto_retry(owner=None):
                         set_stage(sid, "")
             sids = list(retryable_sessions())
             actas = [s["id"] for s in iter_sessions() if _acta_huerfana(s)]
-            if not (sids or actas) or not net_up():
+            if not (sids or actas or any(_acta_mejorable(s) for s in iter_sessions()))                     or not net_up():
                 continue
+            for sid in [s["id"] for s in iter_sessions() if _acta_mejorable(s)][:1]:
+                # una por barrido: si Gemini sigue caído, las demás esperan a la próxima
+                if _patch(sid, lambda s: False if not _acta_mejorable(s)
+                          else s.update(pid=os.getpid(), stage=REHACIENDO)):
+                    log.info("rehago con Gemini el acta provisoria de %s", sid)
+                    if rehacer_acta(sid):
+                        republish(sid)
             for sid in actas:
                 # se reclama como una transcripción: el otro proceso ve el pid vivo y no entra
                 if _patch(sid, lambda s: False if not _acta_huerfana(s)
@@ -2445,10 +2532,10 @@ def auto_summary(sid):
         if s.get("summary") or not (s.get("transcript") or s.get("notes")):
             return set_stage(sid, "")
         log.debug("acta de %s: %d caracteres de transcripción", sid, len(s.get("transcript") or ""))
-        store_summary(sid, summarize_text(chat_client(),
-                                          s.get("notes", ""), s.get("transcript", ""),
+        c = chat_client()
+        store_summary(sid, summarize_text(c, s.get("notes", ""), s.get("transcript", ""),
                                           lambda i, n: set_stage(sid, f"Resumiendo… {i}/{n}"),
-                                          cuando(s)))
+                                          cuando(s)), marca_relevo(c))
     except Exception as e:
         log.exception("resumen automático de %s", sid)
         # queda el botón para reintentar. Sin acta tampoco hay título: se pide aparte, que es
@@ -2463,17 +2550,17 @@ def auto_summary(sid):
         _patch(sid, stage=None, sum_error=humano(e), **kw)
 
 
-def store_summary(sid, text):
+def store_summary(sid, text, relevo=None):
     """Guarda un acta nueva. El título que trae va a la sesión solo si no tenía nombre: el que
     puso el usuario (o una corrida anterior) no se pisa. Las acciones tildadas eran índices del
-    acta vieja: con otra acta no significan nada."""
+    acta vieja: con otra acta no significan nada. relevo: marca_relevo() si es provisoria."""
     title, text = split_title(text)
     temas, text = split_temas(text)
     def fn(s):
         if not s.get("name"):         # el de la ventana de la reunión, si el acta no trajo
             s["name"] = title or s.get("meeting") or ""
     return _patch(sid, fn, summary=text, temas=temas or None, stage=None, sum_error=None,
-                  done=None)
+                  done=None, acta_relevo=relevo)
 
 
 # ---------- la bóveda: Empresa/Proyecto/{sesiones,media,minutas,resumen,bugs} ----------
@@ -4852,13 +4939,14 @@ class Api:
             return {"ok": False, "msg": "Nada que resumir."}
         _patch(sid, pid=os.getpid())       # el dueño del trabajo en curso es este proceso
         try:
-            text = summarize_text(self._chat(), s.get("notes", ""), s.get("transcript", ""),
+            c = self._chat()
+            text = summarize_text(c, s.get("notes", ""), s.get("transcript", ""),
                                   lambda i, n: set_stage(sid, f"Resumiendo… {i}/{n}"), cuando(s))
         except Exception as e:
             log.exception("resumen de %s", sid)
             _patch(sid, stage=None, sum_error=humano(e))
             return {"ok": False, "msg": humano(e)}
-        s = store_summary(sid, text) or {}
+        s = store_summary(sid, text, marca_relevo(c)) or {}
         return {"ok": True, "summary": s.get("summary", ""), "name": s.get("name", "")}
 
     def minuta(self, sid):
@@ -5704,6 +5792,27 @@ def selftest():
         _summarize(fc, "", "x" * largo)
         assert len(calls) == n, (largo, len(calls))
         assert sum(len(m["content"]) for m in calls[-1]["messages"]) <= fc.trozo
+    # 09/11: un tramo que da 413 se parte en dos y sigue; uno chico que da 413 no se parte más
+    calls, e413 = [], Exception("413"); e413.status_code = 413
+    def create(**kw):
+        calls.append(len(kw["messages"][1]["content"]))
+        if len(calls) == 1:
+            raise e413
+        return ns(choices=[ns(message=ns(content="- ok"), finish_reason="stop")])
+    fc = ns(chat=ns(completions=ns(create=create)))
+    fc.trozo, fc.tramo_out, fc.modelo = len(SUM_SYS) + 3000, TRAMO_OUT, CHAT
+    assert _summarize(fc, "", "\n\n".join(["y" * 1400] * 4)) == "- ok"
+    assert len(calls) == 4 and calls[1] < calls[0], calls     # 413, dos mitades, acta
+    calls.clear()
+    fc.trozo = len(SUM_SYS) + 1500
+    try:
+        _summarize(fc, "", "\n\n".join(["y" * 400] * 4))
+        raise AssertionError("un tramo chico con 413 tiene que fallar, no partirse sin fin")
+    except Exception as e:
+        assert e is e413
+    # 10/11: lo que se pidió (con su respuesta) y las cifras tienen sección propia; «sí se
+    # puede» no es DECIDIDO, y las muletillas no son preguntas abiertas
+    assert all(k in SUM_SYS for k in ("PEDIDOS:", "CIFRAS:", "no es una decisión", "¿se acuerdan?"))
     # el título viene en la primera línea del acta: un request menos
     assert split_title("TÍTULO: Junta de ventas\n\nQUIÉNES\n- x") == ("Junta de ventas", "QUIÉNES\n- x")
     assert split_title('**Título:** "Plan Q3".\nDECIDIDO') == ("Plan Q3", "DECIDIDO")
@@ -5729,6 +5838,47 @@ def selftest():
     assert [x["text"] for x in api.pending() if x["sid"] == "s10"] == ["mandar la propuesta",
                                                                         "definir fecha"]
     assert api.toggle_done("s10", 1)["done"] == []
+
+    # P2 (10/11): el acta del relevo es provisoria y el barrido la rehace con Gemini
+    g = chat_client({"key": "gsk_x", "gemini_key": "AIza_x"})
+    g.respondio = CHAT
+    marca = marca_relevo(g)
+    assert marca and marca["modelo"] == CHAT and marca["n"] == 0
+    g.respondio = GEMINI_CHAT
+    assert marca_relevo(g) is None, "contestó Gemini: no es provisoria"
+    gq = chat_client({"key": "gsk_x", "gemini_key": "AIza_x", "chat_model": "openai/gpt-oss-120b"})
+    gq.respondio = "openai/gpt-oss-120b"
+    assert marca_relevo(gq) is None, "gpt-oss elegido a propósito no es provisorio"
+    store_session({"id": "s8", "status": "done", "transcript": "Yo: hola"})
+    store_summary("s8", "TÍTULO: T\n\nDECIDIDO\n- de gpt-oss", dict(marca, t=0))
+    assert _acta_mejorable(load_session("s8")), "pasaron las esperas: toca rehacer"
+    assert not _acta_mejorable(dict(load_session("s8"), done=[0])), "tildó acciones: no se toca"
+    assert not _acta_mejorable(dict(load_session("s8"), minuta="M")), "hay minuta: no se toca"
+    assert not _acta_mejorable(load_session("s8"), now=REHACER[0] - 1), "todavía no"
+    cc, respuestas = chat_client, [RuntimeError("503"), "TÍTULO: T\n\nDECIDIDO\n- de Gemini"]
+    def gemini_falso(st=None):
+        def create(**kw):
+            r = respuestas.pop(0)
+            if isinstance(r, Exception):
+                raise r
+            return ns(choices=[ns(message=ns(content=r), finish_reason="stop")])
+        f = ns(chat=ns(completions=ns(create=create)), relevo="no se usa", modelo=GEMINI_CHAT,
+               trozo=GEMINI_CHARS, tope=GEMINI_OUT, tramo_out=None)
+        return f
+    globals()["chat_client"] = gemini_falso
+    try:
+        assert not rehacer_acta("s8"), "Gemini sigue con 503"
+        s8 = load_session("s8")
+        assert "de gpt-oss" in s8["summary"] and s8["acta_relevo"]["n"] == 1, s8
+        assert not _acta_mejorable(s8), "recién intentó: espera la segunda pausa"
+        assert _acta_mejorable(s8, now=time.time() + REHACER[1])
+        assert rehacer_acta("s8")
+        s8 = load_session("s8")
+        assert "de Gemini" in s8["summary"] and "acta_relevo" not in s8, "mejorada y sin marca"
+        _patch("s8", acta_relevo=dict(marca, n=len(REHACER), t=0))
+        assert not _acta_mejorable(load_session("s8")), "tres intentos y se deja"
+    finally:
+        globals()["chat_client"] = cc
 
     # 4.9: "Los demás" -> "Acme" solo en la etiqueta, nunca dentro de lo que se dijo
     store_session({"id": "s9", "turns": [{"t": 0, "who": "Los demás", "text": "hola"},
