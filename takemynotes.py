@@ -18,6 +18,8 @@ def Groq(**kw):
     from groq import Groq as G
     return G(**kw)
 
+VERSION = "1.0007"        # la única: build.bat se la pasa a installer.iss; selftest la compara
+                          # con el primer título de CHANGELOG.md
 SR = 16000
 BLOCK = 2048
 CHUNK_SECS = 600
@@ -5209,6 +5211,12 @@ def window_main():
 
 
 def selftest():
+    # bloque E (17/12): una sola versión, la de CHANGELOG.md (desde el repo: el .exe no lo lleva)
+    if not getattr(sys, "frozen", False):
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "CHANGELOG.md"),
+                  encoding="utf-8") as f_:
+            cl_ = re.search(r"^## \[(\d[\d.]*)\]", f_.read(), re.M)
+        assert cl_ and cl_.group(1) == VERSION, (VERSION, cl_ and cl_.group(1))
     # íconos del widget: del tamaño pedido en cada escala, y el mismo objeto la segunda vez
     for name in ("mic", "mic_off", "shot", "pause", "play", "ask", "note", "gear",
                  "expand", "quit", "record", "stop"):

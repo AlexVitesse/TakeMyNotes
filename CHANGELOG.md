@@ -5,7 +5,22 @@ El detalle y el *por qué* de cada decisión están en los mensajes de commit (`
 
 ## [Sin publicar]
 
+## [1.0007] — 2026-12-17
+
 ### Cambiado
+
+- **Ventana con el aspecto de DevFlow**, oscura por defecto: fondo «aurora», superficies de
+  vidrio, Segoe UI Variable a 15 px. Íconos SVG en lugar de emojis.
+- **Configuración es una página** con secciones (Grabación, Apariencia, Inteligencia
+  artificial, Sistema), no un modal.
+- **La barra lateral tiene jerarquía**: Empresa › Proyecto › sesiones, cada nivel plegable.
+- **Quién habla**: el borde de Zoom se detecta con las esquinas redondeadas (38 de 130 capturas
+  que antes no); en la vista de orador el nombre sale de la etiqueta del mosaico grande; Meet
+  con su color y los participantes por UIA.
+- **Reunión de dos**: «Los demás» lleva el nombre del otro participante.
+- **Cambiar de audífonos a mitad** ya no se muestra como un error en la sesión.
+- **El instalador** lleva la app en una carpeta (`--onedir`), pide Windows 10 1809 o posterior
+  de 64 bits y avisa si falta WebView2.
 
 - **El acta, con Gemini Flash-Lite**: `gemini-3.1-flash-lite` (unas 500 por día y 2-7 s por acta)
   en lugar de `gemini-3.7-flash` (20 por día y 503 a cada rato). Si un modelo se agota o se
@@ -23,6 +38,8 @@ El detalle y el *por qué* de cada decisión están en los mensajes de commit (`
 
 ### Agregado
 
+- **Botón «Preguntar»** en el widget, y animación de los íconos al pasar el mouse.
+- **`tools/medir.py`** y `docs/rendimiento.md`.
 - **Modo diagnóstico**: guarda los canales del micro y del loopback, y anota en el log cada
   frase descartada como eco, con su par. `tools/eco.py` mide sobre ese par el retardo y el eco.
 - **Capturas de la reunión cuando no se ve quién habla** (modo diagnóstico): tras 60 s sin el

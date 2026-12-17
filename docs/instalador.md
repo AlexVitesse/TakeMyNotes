@@ -7,8 +7,12 @@ build.bat
 ```
 
 1. Crea `.venv` si no existe e instala `requirements.txt` + PyInstaller 6.21.0.
-2. Genera `dist\TakeMyNotes.exe` (un solo archivo, sin consola).
-3. Si encuentra **Inno Setup 6** (`ISCC.exe` en `Program Files (x86)`, `Program Files` o
+2. Genera `dist\TakeMyNotes\` (la app en una carpeta: `TakeMyNotes.exe` y `_internal\`, sin
+   consola). Desde el 17/12 es `--onedir` y no `--onefile`: el de un archivo se descomprimía
+   entero en cada arranque y los antivirus lo miran con más sospecha.
+3. Lee `VERSION` de `takemynotes.py` y se la pasa a Inno Setup (`/DAppVersion=`). Es la única
+   versión: el selftest la compara con el primer título de `CHANGELOG.md`.
+4. Si encuentra **Inno Setup 6** (`ISCC.exe` en `Program Files (x86)`, `Program Files` o
    `%LOCALAPPDATA%\Programs`), compila `installer.iss` y deja
    `dist\TakeMyNotes-Setup-<versión>.exe`. Si no lo encuentra, lo dice y termina bien.
 
@@ -38,6 +42,25 @@ build.bat
 - Tareas opcionales: acceso en el **escritorio** y **abrir el widget al iniciar Windows** (acceso en
   la carpeta Inicio del usuario).
 - Al terminar ofrece abrir la app.
+- **Requisitos** (17/12): Windows 10 1809 (`10.0.17763`) o posterior, de 64 bits. En otro, el
+  instalador no arranca y lo dice.
+- **WebView2:** la ventana de notas lo necesita. Windows 11 lo trae; Windows 10 puede no tenerlo.
+  Si falta, al terminar el instalador avisa y ofrece abrir la descarga de Microsoft. El widget
+  funciona igual sin él.
+
+## Sin firma: SmartScreen
+
+El instalador no está firmado: no hay firma de código gratis para un proyecto cerrado, y por
+ahora va a probadores internos. La primera vez Windows muestra «Windows protegió tu PC»:
+
+1. **Más información**.
+2. **Ejecutar de todos modos**.
+
+Para que quien lo recibe compruebe que es el archivo que mandaste, pasale también su SHA-256:
+
+```bat
+certutil -hashfile dist\TakeMyNotes-Setup-<versión>.exe SHA256
+```
 - **Al actualizar**, `PrepareToInstall` ejecuta el `.exe` instalado con `--quit` antes de
   reemplazarlo. **Al desinstalar**, `[UninstallRun]` hace lo mismo antes de borrarlo. Si no, el
   `.exe` quedaría en uso. `CloseApplications=no` porque el Restart Manager de Windows no sabe

@@ -6,7 +6,10 @@
 ; Program Files no podría escribirlos.
 
 #define AppName "TakeMyNotes"
-#define AppVersion "1.0006"
+; la versión la pone build.bat (/DAppVersion=) desde VERSION de takemynotes.py
+#ifndef AppVersion
+  #define AppVersion "dev"
+#endif
 #define AppExe "TakeMyNotes.exe"
 
 [Setup]
@@ -27,6 +30,10 @@ WizardStyle=modern
 UninstallDisplayIcon={app}\{#AppExe}
 SetupIconFile=ui\icon.ico
 UninstallDisplayName={#AppName}
+; Windows 10 1809 o posterior, 64 bits: WebView2 y el OCR de Windows lo necesitan
+MinVersion=10.0.17763
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
 ; la app se cierra sola con --quit (ver [Code]); el Restart Manager no sabe preguntarle al widget
 ; si está grabando
 CloseApplications=no
@@ -39,7 +46,8 @@ Name: "desktopicon"; Description: "Crear un acceso en el escritorio"; Flags: unc
 Name: "startup"; Description: "Abrir el widget al iniciar Windows"; Flags: unchecked
 
 [Files]
-Source: "dist\{#AppExe}"; DestDir: "{app}"; Flags: ignoreversion
+; la app en una carpeta (--onedir): el .exe y su _internal
+Source: "dist\TakeMyNotes\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Dirs]
 ; los datos del usuario: se crean acá y el desinstalador NO los borra
@@ -71,6 +79,28 @@ Filename: "{app}\{#AppExe}"; Parameters: "--quit"; RunOnceId: "CerrarApp"; \
   Flags: waituntilterminated skipifdoesntexist
 
 [Code]
+// La ventana de notas usa WebView2 (Edge). Windows 11 lo trae; Windows 10 puede no tenerlo, y
+// sin él la ventana no abre (17/12: el instalador «no se instaló bien» en otra PC).
+function WebView2Instalado(): Boolean;
+var V: String;
+begin
+  Result :=
+    RegQueryStringValue(HKLM, 'SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}', 'pv', V) or
+    RegQueryStringValue(HKCU, 'Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}', 'pv', V);
+  Result := Result and (V <> '') and (V <> '0.0.0.0');
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+var Code: Integer;
+begin
+  if (CurStep = ssPostInstall) and not WebView2Instalado() then
+    if MsgBox('Falta Microsoft Edge WebView2, que usa la ventana de notas.' + #13#10 +
+              '¿Abrir la página de descarga? (el widget funciona igual sin él)',
+              mbConfirmation, MB_YESNO) = IDYES then
+      ShellExec('open', 'https://go.microsoft.com/fwlink/p/?LinkId=2124703', '', '',
+                SW_SHOWNORMAL, ewNoWait, Code);
+end;
+
 // Al actualizar: cerrar la versión que está corriendo antes de reemplazar el .exe.
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
