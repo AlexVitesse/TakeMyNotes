@@ -1576,9 +1576,12 @@ def _gemini(st, modelo):
     compatible: pega "/openai/v1/chat/completions" a la base_url y Gemini espera
     "/chat/completions". Importado dentro para que quien no use Gemini no necesite el paquete.
     timeout: sin él, un 503 de «demanda alta» tardó 5 minutos en llegar (08/10). 240 y no 180:
-    un acta buena tardó 166 s (23/10) y varias se cortaron a los 180 (N1 del 10/11)."""
+    un acta buena de Flash tardó 166 s (23/10) y varias se cortaron a los 180 (N1 del 10/11).
+    Con los cuatro colgados: 90+90+240+240 s, sin reintentar ninguno, y Groq."""
     from openai import OpenAI
-    g = OpenAI(api_key=st["gemini_key"], base_url=GEMINI_URL, max_retries=0, timeout=240)
+    # Lite resume una reunión de una hora en ~7 s: 90 le sobra y no deja la cadena colgada
+    g = OpenAI(api_key=st["gemini_key"], base_url=GEMINI_URL, max_retries=0,
+               timeout=90 if "lite" in modelo else 240)
     g.modelo, g.trozo, g.tope, g.tramo_out, g.relevo = modelo, GEMINI_CHARS, GEMINI_OUT, None, None
     return g
 
@@ -1594,10 +1597,12 @@ def chat(client, system, user, tries=4, out=None, effort=None):
     # chat_client() y tienen que seguir funcionando contra Groq.
     model = getattr(client, "modelo", CHAT)
     out = out or getattr(client, "tope", CHAT_OUT)
-    if getattr(client, "relevo", None) and not es_de_groq(model):
-        # con un plan B, un reintento y al relevo: 20+40+60 s de esperas más el 503 hacían
-        # 10 minutos sin acta (SENTINEL, 08/10). Groq no: su 429 es el balde POR MINUTO entre
-        # tramos, se espera y pasa; cortar a los 2 mandaba el acta a Gemini (SPRINT, 09/10)
+    if not es_de_groq(model):
+        # Gemini: un reintento y al siguiente de la cadena. 20+40+60 s de esperas más el 503
+        # hacían 10 minutos sin acta (SENTINEL, 08/10). También el último de la cadena, que en
+        # rehacer_acta queda sin relevo: con 4 intentos de 240 s eran 43 min (auditoría 17/12).
+        # Groq no: su 429 es el balde POR MINUTO entre tramos, se espera y pasa; cortar a los 2
+        # mandaba el acta a Gemini (SPRINT, 09/10)
         tries = min(tries, 2)
     for i in range(1, tries + 1):
         # reasoning_effort solo a gpt-oss: el "pensar" sale del mismo balde de tokens por minuto
@@ -1633,6 +1638,9 @@ def chat(client, system, user, tries=4, out=None, effort=None):
                 continue          # con otro modelo, y sin gastar la espera del rate limit
             if i == tries or not _retryable(e):
                 raise
+            if e.__class__.__name__ == "APITimeoutError" and not es_de_groq(model):
+                raise             # Gemini colgado: el que no contestó en 240 s no contesta al 2º
+                                  # (N1 del 10/11); el siguiente de la cadena sí
             # el balde de tokens del tier gratis se rellena por minuto: los reintentos cortos
             # del SDK (~8 s) no alcanzan, hay que esperar de verdad
             wait = 20.0 * i
@@ -2161,8 +2169,8 @@ def name_session(client, transcript):
     if not transcript:
         return "Sesión sin audio"
     try:
-        t = chat(client, "Devuelve SOLO un título de 3 a 6 palabras en español, sin comillas ni punto.",
-                 transcript[:2000])
+        t = con_relevo(chat, client, "Devuelve SOLO un título de 3 a 6 palabras en español, "
+                       "sin comillas ni punto.", transcript[:2000])
         return clean_name(t.strip('"'), 60) or "Reunión"
     except Exception:
         log.warning("no se pudo nombrar la sesión", exc_info=True)
@@ -5416,6 +5424,27 @@ def selftest():
         return "acta"
     assert con_relevo(solo_lite_falla, c, "n", "t", None) == "acta"
     assert vistos == GEMINI_ALT[:2] and c.respondio == GEMINI_ALT[1], vistos
+    # auditoría 17/12: Gemini colgado no se reintenta (ni el último, sin relevo), y el título
+    # también pasa por la cadena
+    class APITimeoutError(Exception):
+        pass
+    llamadas = []
+    def colgado(**kw):
+        llamadas.append(kw["model"])
+        raise APITimeoutError("timed out")
+    def responde(**kw):
+        llamadas.append(kw["model"])
+        return ns(choices=[ns(message=ns(content="Junta de ventas"), finish_reason="stop")])
+    solo = ns(chat=ns(completions=ns(create=colgado)), modelo=GEMINI_CHAT, relevo=None)
+    try:
+        chat(solo, "s", "u")
+        raise AssertionError("tenía que propagar")
+    except APITimeoutError:
+        pass
+    assert llamadas == [GEMINI_CHAT], llamadas
+    llamadas.clear()
+    solo.relevo = ns(chat=ns(completions=ns(create=responde)), modelo=GEMINI_ALT[1], relevo=None)
+    assert name_session(solo, "Yo: hola") == "Junta de ventas" and llamadas == GEMINI_ALT[:2]
     def siempre_falla(cl, *a):
         raise RuntimeError("los dos caídos")
     try:                                     # sin relevo, el error sube: no se traga en silencio
