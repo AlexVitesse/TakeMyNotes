@@ -403,12 +403,14 @@ const itemHtml=s=>`
     </div>`;
 const visible=()=>sessions.filter(s=>!favOnly||s.fav);
 const findMeta=id=>sessions.find(s=>s.id===id)||(related&&related.hits.find(s=>s.id===id));
-// Empresas plegadas: se recuerdan entre aperturas. localStorage puede no estar (o tirar): da igual.
-let folded=new Set();
-try{folded=new Set(JSON.parse(localStorage.getItem('folded')||'[]'));}catch(e){}
+// Empresas plegadas por defecto (17/12): con varias abiertas había que bajar mucho para encontrar
+// algo, y desplegando se busca más fácil. Se recuerdan las ABIERTAS entre aperturas; la Bandeja
+// (sin proyecto) va siempre abierta. localStorage puede no estar (o tirar): da igual.
+let opened=new Set();
+try{opened=new Set(JSON.parse(localStorage.getItem('opened')||'[]'));}catch(e){}
 function fold(co){
-  folded.has(co)?folded.delete(co):folded.add(co);
-  try{localStorage.setItem('folded',JSON.stringify([...folded]));}catch(e){}
+  opened.has(co)?opened.delete(co):opened.add(co);
+  try{localStorage.setItem('opened',JSON.stringify([...opened]));}catch(e){}
   renderList();
 }
 function renderList(){
@@ -422,7 +424,7 @@ function renderList(){
     const inbox=V.filter(s=>!s.project),co={};
     for(const s of V)if(s.project){const[c,p='']=s.project.split('/');((co[c]??={})[p]??=[]).push(s);}
     for(const c of Object.keys(co).sort()){
-      const ps=co[c],n=Object.values(ps).reduce((a,x)=>a+x.length,0),f=folded.has(c);
+      const ps=co[c],n=Object.values(ps).reduce((a,x)=>a+x.length,0),f=!opened.has(c);
       h+=`<div class="grp co" onclick='fold(${jsarg(c)})'>${f?'▸':'▾'} ${esc(c)} <span class="n">${n}</span></div>`;
       if(!f)for(const p of Object.keys(ps).sort())
         h+=(p?`<div class="rel">${esc(p)}</div>`:'')+ps[p].map(itemHtml).join('');}

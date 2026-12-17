@@ -55,11 +55,13 @@ let L = els['#list'].innerHTML;
 assert.ok(/Bandeja <span class="n">1<\/span>/.test(L), 'Bandeja con contador');
 assert.ok(L.indexOf('ADM') < L.indexOf('Interno') && L.indexOf('Interno') < L.indexOf('Bandeja'),
   'proyectos arriba, la Bandeja al final');
-assert.ok(L.includes('Melaza-1') && L.includes('Melaza dos') && L.includes('>2</span>'));
+assert.ok(L.includes('▸ ADM') && !L.includes('Melaza dos') && L.includes('>2</span>'),
+  'las empresas arrancan plegadas, con su contador');
+assert.ok(L.includes('▸ Interno') && L.includes('Suelta'), 'la Bandeja, abierta');
 api.fold('ADM');
 L = els['#list'].innerHTML;
-assert.ok(L.includes('▸ ADM') && !L.includes('Melaza dos') && L.includes('Interna'), 'plegada');
-api.fold('ADM');
+assert.ok(L.includes('▾ ADM') && L.includes('Melaza-1') && L.includes('Melaza dos')
+  && !L.includes('Interna'), 'desplegada solo la que se abrió');
 api.setQuery('melaza'); api.renderList();
 L = els['#list'].innerHTML;
 assert.ok(!L.includes('class="grp') && L.includes('· ADM/Melaza-1'), 'buscando: plana y con el proyecto');
