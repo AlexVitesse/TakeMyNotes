@@ -47,7 +47,7 @@ body::before{content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;co
 ::-webkit-scrollbar-thumb{background:var(--sel);border-radius:4px}
 ::selection{background:color-mix(in oklab,var(--blue) 30%,transparent)}
 button{font-family:var(--font);cursor:pointer;border:none;background:none;color:inherit}
-.pill{background:var(--blue);color:#fff;border-radius:9999px;padding:9px 20px;
+.pill{background:var(--blue);color:#fff;border-radius:9999px;padding:9px 20px;white-space:nowrap;
   font-size:14px;font-weight:500;transition:transform .1s}
 .pill:active{transform:scale(.95)}
 /* foco de teclado (Tab, y los atajos de la ventana): sin esto no se ve dónde estás */
@@ -235,9 +235,16 @@ mark.me{background:var(--star);color:#1d1d1f;font-weight:600}   /* te mencionaro
    salta ahí, y la fila que suena queda resaltada. Filas y no burbujas: con una reunión de una
    hora las burbujas alternadas se leen peor que una columna con marca de tiempo. */
 .content.turns{white-space:normal;font-size:15px;padding-top:0}
-.player{position:sticky;top:0;z-index:2;background:var(--side-solid);padding:14px 0 12px;
-  border-bottom:1px solid var(--divider);margin-bottom:6px}
+/* el reproductor: una tarjeta de vidrio sobre un degradé del color de la página (sticky: lo que
+   se desplaza por debajo se desvanece en vez de cortarse en un bloque cuadrado) */
+.player{position:sticky;top:0;z-index:2;padding:12px 0 14px;margin-bottom:4px;
+  background:linear-gradient(var(--page) 72%,transparent)}
 .player audio{width:100%;display:block}
+audio{height:46px;border-radius:14px;background:var(--canvas);border:1px solid var(--edge);
+  box-shadow:var(--glass)}
+/* el control nativo trae su píldora gris: transparente, que se vea la tarjeta de arriba */
+audio::-webkit-media-controls-enclosure{background:transparent;border-radius:14px}
+audio::-webkit-media-controls-panel{background:transparent}
 .turn{display:flex;gap:14px;padding:9px 10px 9px 14px;border-radius:10px;scroll-margin:96px;
   position:relative;transition:opacity .2s}
 .turn[data-t]{cursor:pointer}
