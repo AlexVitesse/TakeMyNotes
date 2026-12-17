@@ -932,7 +932,8 @@ KEYS = {"key": "GROQ_API_KEY", "gemini_key": "GEMINI_API_KEY"}
 def load_settings():
     # keep_audio arranca en True: el audio es la única forma de auditar si la separación de
     # hablantes acertó, y se borra por sesión desde la pestaña Info de la ventana.
-    d = {"keep_audio": True, "label_speakers": True, "theme": "auto", "edge": "top",
+    # theme "dark" desde el 17/12: el aspecto de DevFlow es oscuro; "auto" sigue en ⚙
+    d = {"keep_audio": True, "label_speakers": True, "theme": "dark", "edge": "top",
          "ask_record": True, "screen_read": False, "debug": False, "key": "",
          "gemini_key": "", "chat_model": "", "name": ""}
     raw = {}
@@ -3653,7 +3654,7 @@ class Widget:
             return
         self._st_mtime = mt
         st = load_settings()
-        self._pal = DARK if dark_mode(st.get("theme", "auto")) else LIGHT
+        self._pal = DARK if dark_mode(st.get("theme", "dark")) else LIGHT
         self._ask_on = st.get("ask_record", True)
         self._screen = bool(st.get("screen_read"))
         apply_debug(st)
@@ -4454,7 +4455,7 @@ class Api:
 
     def get_settings(self):
         st = load_settings()
-        theme = st.get("theme", "auto")
+        theme = st.get("theme", "dark")
         return {"keep_audio": st.get("keep_audio", False),
                 "label_speakers": st.get("label_speakers", True),
                 "theme": theme, "dark": dark_mode(theme),   # resuelto acá: la UI no espera otra llamada
@@ -4486,7 +4487,7 @@ class Api:
                 log.warning("iniciar con Windows", exc_info=True)
         st["keep_audio"] = bool(keep_audio)
         st["label_speakers"] = bool(label_speakers)
-        st["theme"] = theme if theme in ("auto", "light", "dark") else "auto"
+        st["theme"] = theme if theme in ("auto", "light", "dark") else "dark"
         if edge in EDGES:                 # None = la UI no lo manda (quitar Gemini): no se toca
             st["edge"] = edge
         if name is not None:              # None = la UI no lo manda; "" = borrarlo a propósito
@@ -5476,6 +5477,8 @@ def selftest():
 
     api = Api()                                                   # la capa que consume la UI
     th = load_settings()["theme"]                                 # posición del widget:
+    api.save_settings(True, True, "", "raro")                     # 17/12: el tema por defecto
+    assert load_settings()["theme"] == "dark"                     # es oscuro (aspecto DevFlow)
     assert api.save_settings(True, True, "", th, edge="left")["edge"] == "left"
     assert api.save_settings(True, True, "", th, edge="arriba")["edge"] == "left"   # inválido: no toca
     assert api.save_settings(True, True, "", th)["edge"] == "left"                  # None: no toca

@@ -1,31 +1,54 @@
-/* Tokens Apple (DESIGN-apple.md): vocabulario, no densidad de marketing. */
-:root{
-  --blue:#0066cc; --blue-focus:#0071e3; --ink:#1d1d1f;
-  --muted-80:#333; --muted-48:#6e6e73; --hairline:#e0e0e0; --divider:#f0f0f0;
-  --canvas:#fff; --parchment:#f5f5f7; --rec:#ff3b30;
-  --bar:rgba(245,245,247,.8); --hover:rgba(0,0,0,.05); --edge:rgba(0,0,0,.10);
-  --warnbg:#fff4f2; --warnfg:#b3261e; --okfg:#1a7f37; --star:#f5a623;
-  --font: system-ui,-apple-system,"Segoe UI",Inter,sans-serif;
-  color-scheme:light;          /* barras de scroll y controles nativos acordes */
+/* Aspecto de DevFlow (17/12): sus tokens, su fondo «aurora» y su vidrio falso. Sin framework:
+   los mismos nombres de variable de antes, con los valores de DevFlow (frontend/src/index.css).
+   Oscuro es el tema por defecto; el claro usa el [data-theme=light] de DevFlow. */
+:root,:root[data-theme=dark]{
+  --blue:#579dff; --blue-focus:#579dff; --ink:#c7d1db;
+  --muted-80:#9fadbc; --muted-48:#738496;
+  --hairline:rgba(166,179,191,.24); --divider:rgba(166,179,191,.12);
+  --page:#0e1216; --canvas:rgba(36,42,50,.97);      /* modal, menú: opacos */
+  --parchment:rgba(30,36,44,.62);                    /* superficies sobre el fondo (side, seg) */
+  --side-solid:#151a20;                              /* lo de arriba sobre --page, para lo sticky */
+  --sel:rgba(52,60,70,.7); --rec:#f87168;
+  --hover:rgba(255,255,255,.06); --edge:rgba(166,179,191,.16);
+  --glass:inset 0 1px 0 rgba(255,255,255,.06),0 8px 24px -12px rgba(0,0,0,.5);
+  --warnbg:rgba(248,113,104,.16); --warnfg:#f87168; --okfg:#4bce97; --star:#f5cd47;
+  --wall-a:56 139 253; --wall-b:137 87 229; --wall-c:45 180 160;
+  --wall-1:#11161c; --wall-2:#0b0e12; --wo1:.22; --wo2:.16; --wo3:.13;
+  --font:"Segoe UI Variable Text","Segoe UI Variable","Segoe UI",system-ui,sans-serif;
+  color-scheme:dark;          /* barras de scroll y controles nativos acordes */
 }
-/* Tema oscuro. 'auto' lo resuelve Python leyendo el registro de Windows (AppsUseLightTheme)
-   y deja data-theme ya resuelto acá, así el tema del widget y el de la ventana no discrepan. */
-:root[data-theme=dark]{
-  --blue:#0a84ff; --blue-focus:#0a84ff; --ink:#f5f5f7;
-  --muted-80:#d1d1d6; --muted-48:#98989d; --hairline:#48484a; --divider:#3a3a3c;
-  --canvas:#1c1c1e; --parchment:#2c2c2e;
-  --bar:rgba(44,44,46,.8); --hover:rgba(255,255,255,.07); --edge:rgba(255,255,255,.14);
-  --warnbg:#3b201d; --warnfg:#ff6b5e; --okfg:#4ed17b; --star:#ffc247;
-  color-scheme:dark;
+/* 'auto' lo resuelve Python leyendo el registro de Windows (AppsUseLightTheme) y deja
+   data-theme ya resuelto acá, así el tema del widget y el de la ventana no discrepan. */
+:root[data-theme=light]{
+  --blue:#2f74e6; --blue-focus:#2f74e6; --ink:#172b4d;
+  --muted-80:#44546f; --muted-48:#626f86;
+  --hairline:rgba(9,30,66,.22); --divider:rgba(9,30,66,.08);
+  --page:#eef1f6; --canvas:rgba(255,255,255,.97); --parchment:rgba(255,255,255,.7);
+  --side-solid:#f6f8fb; --sel:rgba(15,23,42,.07);
+  --hover:rgba(15,23,42,.05); --edge:rgba(9,30,66,.13);
+  --glass:inset 0 1px 0 rgba(255,255,255,.6),0 8px 24px -14px rgba(15,23,42,.25);
+  --warnbg:rgba(248,113,104,.14); --warnfg:#c9372c; --okfg:#1f845a; --star:#e2a400;
+  --wall-1:#f5f7fb; --wall-2:#e6ebf3; --wo1:.26; --wo2:.2; --wo3:.16;
+  color-scheme:light;
 }
 *{box-sizing:border-box;margin:0;padding:0}
 html,body{height:100%}
-body{font-family:var(--font);color:var(--ink);background:var(--canvas);
-  font-size:17px;line-height:1.47;letter-spacing:-.374px;-webkit-font-smoothing:antialiased;
+body{font-family:var(--font);color:var(--ink);background:var(--page);
+  font-size:15px;line-height:1.5;-webkit-font-smoothing:antialiased;
   overflow:hidden;user-select:none}
+/* el fondo de DevFlow: pintado una vez en su capa fija, nunca se repinta al hacer scroll */
+body::before{content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;contain:strict;
+  background:radial-gradient(60vw 50vh at 10% 0%,rgb(var(--wall-a) / var(--wo1)),transparent 70%),
+    radial-gradient(50vw 50vh at 95% 15%,rgb(var(--wall-b) / var(--wo2)),transparent 70%),
+    radial-gradient(60vw 60vh at 60% 110%,rgb(var(--wall-c) / var(--wo3)),transparent 70%),
+    linear-gradient(160deg,var(--wall-1),var(--wall-2))}
+::-webkit-scrollbar{width:8px;height:8px}
+::-webkit-scrollbar-track{background:transparent}
+::-webkit-scrollbar-thumb{background:var(--sel);border-radius:4px}
+::selection{background:color-mix(in oklab,var(--blue) 30%,transparent)}
 button{font-family:var(--font);cursor:pointer;border:none;background:none;color:inherit}
 .pill{background:var(--blue);color:#fff;border-radius:9999px;padding:9px 20px;
-  font-size:15px;letter-spacing:-.2px;transition:transform .1s}
+  font-size:14px;font-weight:500;transition:transform .1s}
 .pill:active{transform:scale(.95)}
 /* foco de teclado (Tab, y los atajos de la ventana): sin esto no se ve dónde estás */
 button:focus-visible,.sw:focus-visible,summary:focus-visible,input[type=checkbox]:focus-visible{
@@ -40,19 +63,20 @@ button:focus-visible,.sw:focus-visible,summary:focus-visible,input[type=checkbox
 .iconbtn:active{transform:scale(.9)}
 
 /* ---------- VENTANA principal ---------- */
-.app{display:flex;flex-direction:column;height:100vh;background:var(--canvas)}
+.app{display:flex;flex-direction:column;height:100vh}
+/* sin desenfoque: el vidrio de DevFlow es falso (translúcido sobre un fondo fijo) y no hay
+   nada que se vuelva a desenfocar en cada cuadro */
 .topbar{height:48px;flex:none;display:flex;align-items:center;gap:12px;padding:0 16px;
-  background:var(--bar);backdrop-filter:saturate(180%) blur(20px);
-  border-bottom:1px solid rgba(0,0,0,.06)}
+  border-bottom:1px solid var(--edge)}
 .topbar .title{font-size:15px;font-weight:600;letter-spacing:-.3px}
 .topbar .spacer{flex:1}
 .topbar .status{font-size:13px;color:var(--muted-48)}
 .body{flex:1;display:flex;min-height:0}
 
 /* sidebar */
-.side{width:264px;flex:none;background:var(--parchment);border-right:1px solid rgba(0,0,0,.06);
+.side{width:264px;flex:none;background:var(--parchment);border-right:1px solid var(--edge);
   display:flex;flex-direction:column;overflow-y:auto}
-.search{padding:12px 12px 6px;position:sticky;top:0;background:var(--parchment);z-index:1;
+.search{padding:12px 12px 6px;position:sticky;top:0;background:var(--side-solid);z-index:1;
   display:flex;gap:6px;align-items:center}
 .favf{width:34px;height:34px;flex:none;border-radius:50%;color:var(--muted-48);font-size:15px}
 .favf:hover{background:var(--hover)}
@@ -63,15 +87,15 @@ button:focus-visible,.sw:focus-visible,summary:focus-visible,input[type=checkbox
 .favf.on{background:var(--star);color:#fff}
 .star{color:var(--star)}
 .search input{width:100%;height:36px;border-radius:9999px;border:1px solid var(--edge);
-  padding:0 14px;font:inherit;font-size:14px;letter-spacing:-.2px;outline:none;background:var(--canvas)}
+  padding:0 14px;font:inherit;font-size:14px;outline:none;background:var(--parchment);color:inherit}
 .search input:focus{box-shadow:0 0 0 2px var(--blue-focus)}
 .snip{font-size:12px;color:var(--muted-48);margin-top:4px;line-height:1.35}
-mark{background:#fff2a8;color:#1d1d1f;border-radius:3px;padding:0 1px}
+mark{background:color-mix(in oklab,var(--star) 45%,transparent);color:inherit;border-radius:3px;padding:0 1px}
 mark.me{background:var(--star);color:#1d1d1f;font-weight:600}   /* te mencionaron */
-.sitem{margin:2px 8px;padding:10px 12px;border-radius:8px;position:relative}
+.sitem{margin:2px 8px;padding:10px 12px;border-radius:10px;position:relative}
 .sitem:hover{background:var(--hover)}
-.sitem.sel{background:var(--canvas);box-shadow:0 0 0 1px rgba(0,0,0,.05)}
-.sitem .nm{font-size:15px;font-weight:600;letter-spacing:-.3px;white-space:nowrap;
+.sitem.sel{background:var(--sel);box-shadow:var(--glass)}
+.sitem .nm{font-size:14px;font-weight:600;white-space:nowrap;
   overflow:hidden;text-overflow:ellipsis;padding-right:26px}
 .sitem .kebab{position:absolute;top:6px;right:6px;width:24px;height:24px;border-radius:6px;
   color:var(--muted-48);font-size:15px;line-height:1}
@@ -82,14 +106,14 @@ mark.me{background:var(--star);color:#1d1d1f;font-weight:600}   /* te mencionaro
   margin-right:6px;vertical-align:1px}
 
 /* detalle */
-.detail{flex:1;display:flex;flex-direction:column;min-width:0;background:var(--canvas)}
+.detail{flex:1;display:flex;flex-direction:column;min-width:0}
 .dhead{padding:24px 32px 12px}
 .dhead .hrow{display:flex;align-items:center;gap:12px}
 .dhead .hrow .nm{flex:1;min-width:0}
 .dhead .hrow .iconbtn{flex:none;font-size:18px}     /* ★ y ⋯ del detalle: el 🗑 rojo se fue */
 .dhead .hrow .iconbtn:hover{background:var(--hover)}
 .iconbtn.fav.on{color:var(--star)}
-.dhead .nm{font-size:28px;font-weight:600;letter-spacing:-.4px;outline:none}
+.dhead .nm{font-size:24px;font-weight:600;letter-spacing:-.3px;outline:none}
 .dhead .nm:focus{box-shadow:0 0 0 2px var(--blue-focus);border-radius:6px}
 .dhead .meta{font-size:14px;color:var(--muted-48);margin-top:6px}
 .warn{margin:0 32px;padding:8px 14px;border-radius:8px;background:var(--warnbg);color:var(--warnfg);
@@ -100,17 +124,16 @@ mark.me{background:var(--star);color:#1d1d1f;font-weight:600}   /* te mencionaro
 .seg::-webkit-scrollbar{display:none}
 .seg button{padding:7px 14px;border-radius:9999px;font-size:14px;color:var(--muted-80);
   white-space:nowrap;flex:none}
-.seg button.on{background:var(--canvas);color:var(--ink);
-  box-shadow:0 0 0 2px var(--blue-focus)}
-.content{flex:1;overflow-y:auto;padding:20px 32px;font-size:17px;line-height:1.47;
+.seg button.on{background:var(--sel);color:var(--ink);box-shadow:var(--glass)}
+.content{flex:1;overflow-y:auto;padding:20px 32px;font-size:15px;line-height:1.6;
   white-space:pre-wrap;user-select:text}
 .content.notes{display:flex;flex-direction:column;gap:10px;white-space:normal}
 .notebar{display:flex;align-items:center;gap:12px;flex:none}
 .notebar .hint{font-size:12px;color:var(--muted-48)}
 .pill.sm{padding:5px 12px;font-size:13px}
 .content.notes textarea{flex:1;width:100%;max-width:74ch;border:1px solid var(--edge);
-  border-radius:12px;outline:none;resize:none;padding:14px 16px;background:var(--parchment);
-  font:inherit;font-size:16px;color:inherit;letter-spacing:-.3px;line-height:1.6}
+  border-radius:14px;outline:none;resize:none;padding:14px 16px;background:var(--parchment);
+  font:inherit;font-size:15px;color:inherit;line-height:1.6;box-shadow:var(--glass)}
 .content.notes textarea:focus{border-color:var(--blue-focus);
   box-shadow:0 0 0 1px var(--blue-focus)}
 .skeleton div{height:14px;background:var(--divider);border-radius:6px;margin:12px 0;
@@ -130,12 +153,12 @@ mark.me{background:var(--star);color:#1d1d1f;font-weight:600}   /* te mencionaro
 .msg.a{color:var(--ink)}
 .chatbar{flex:none;display:flex;gap:8px;padding:12px 32px 20px;border-top:1px solid var(--divider)}
 .chatbar input{flex:1;height:44px;border-radius:9999px;border:1px solid var(--edge);
-  padding:0 20px;font:inherit;font-size:16px;letter-spacing:-.3px;outline:none}
+  padding:0 20px;font:inherit;font-size:15px;outline:none;background:var(--parchment);color:inherit}
 .chatbar input:focus{box-shadow:0 0 0 2px var(--blue-focus)}
 .actions{display:flex;gap:8px;padding:0 32px 8px}
 .empty{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;
   gap:12px;color:var(--muted-48);text-align:center}
-.empty .big{font-size:28px;font-weight:600;color:var(--ink);letter-spacing:-.4px}
+.empty .big{font-size:24px;font-weight:600;color:var(--ink);letter-spacing:-.3px}
 
 /* pestaña Info: dónde está cada archivo, el audio de auditoría y las capturas */
 .content.info{white-space:normal;font-size:14px}
@@ -156,14 +179,15 @@ mark.me{background:var(--star);color:#1d1d1f;font-weight:600}   /* te mencionaro
 .shot:hover{box-shadow:0 0 0 2px var(--blue-focus)}
 
 /* modal settings */
-.mask{position:fixed;inset:0;z-index:20;background:rgba(0,0,0,.28);display:none;
+.mask{position:fixed;inset:0;z-index:20;background:rgba(0,0,0,.45);display:none;
   align-items:center;justify-content:center;padding:16px}
 .mask.show{display:flex}
 /* La ventana mide 680px de alto como mucho y Configuración ya pasa de 1100: sin esto el modal
    se centraba desbordando por arriba y por abajo, y la fila de botones — Cancelar incluido —
    quedaba fuera de la pantalla, sin forma de cerrar. Scroll propio y los botones pegados abajo. */
 .modal{width:440px;max-width:100%;max-height:100%;overflow:auto;
-  background:var(--canvas);border-radius:18px;padding:28px}
+  background:var(--canvas);border-radius:22px;padding:28px;box-shadow:var(--glass);
+  border:1px solid var(--edge)}
 .modal .mrow{position:sticky;bottom:-28px;background:var(--canvas);
   padding:12px 0;margin-bottom:-12px}
 .modal h3{font-size:21px;font-weight:600;letter-spacing:-.3px;margin-bottom:6px}
@@ -190,8 +214,8 @@ mark.me{background:var(--star);color:#1d1d1f;font-weight:600}   /* te mencionaro
 .seg.tight button{padding:5px 10px;font-size:13px}
 
 /* menú ⋯ de cada sesión (el .kebab está con el resto de .sitem, arriba) */
-.menu{position:fixed;display:none;z-index:10;min-width:150px;padding:6px;border-radius:10px;
-  background:var(--canvas);border:1px solid var(--edge);box-shadow:0 8px 24px rgba(0,0,0,.18)}
+.menu{position:fixed;display:none;z-index:10;min-width:150px;padding:6px;border-radius:12px;
+  background:var(--canvas);border:1px solid var(--edge);box-shadow:var(--glass),0 8px 24px rgba(0,0,0,.3)}
 .menu.show{display:block}
 .menu button{display:block;width:100%;text-align:left;padding:8px 10px;border-radius:6px;
   font-size:14px}
@@ -212,8 +236,8 @@ mark.me{background:var(--star);color:#1d1d1f;font-weight:600}   /* te mencionaro
 /* Transcripción estilo tl;dv: una fila por turno con el minuto a la izquierda, clic = el audio
    salta ahí, y la fila que suena queda resaltada. Filas y no burbujas: con una reunión de una
    hora las burbujas alternadas se leen peor que una columna con marca de tiempo. */
-.content.turns{white-space:normal;font-size:16px;padding-top:0}
-.player{position:sticky;top:0;z-index:2;background:var(--canvas);padding:14px 0 12px;
+.content.turns{white-space:normal;font-size:15px;padding-top:0}
+.player{position:sticky;top:0;z-index:2;background:var(--side-solid);padding:14px 0 12px;
   border-bottom:1px solid var(--divider);margin-bottom:6px}
 .player audio{width:100%;display:block}
 .turn{display:flex;gap:14px;padding:9px 10px 9px 14px;border-radius:10px;scroll-margin:96px;

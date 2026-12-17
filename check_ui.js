@@ -341,5 +341,13 @@ assert.strictEqual(els['#ta'].value.match(/— \d\d:\d\d —/g).length, 2);
   await api.projDoc('project_bugs');
   assert.strictEqual(docArgs, 'ADM/Melaza-1');
   assert.match(els['#toast'].textContent, /bug/);
+  // 17/12, aspecto DevFlow sin pesar más: vidrio falso (sin desenfoque), nada bajado de la red
+  const css = fs.readFileSync(path.join(__dirname, 'ui', 'app.css'), 'utf8');
+  const html = fs.readFileSync(path.join(__dirname, 'ui', 'index.html'), 'utf8');
+  assert.ok(!/backdrop-filter\s*:/.test(css), 'sin backdrop-filter');
+  assert.ok(!/@import|https?:/.test(css), 'el CSS no baja nada');
+  assert.ok(Buffer.byteLength(css) < 25000, 'app.css < 25 KB');
+  assert.ok(!/<script[^>]+src=["']https?:/.test(html), 'sin scripts externos');
+  assert.ok(/:root,:root\[data-theme=dark\]/.test(css), 'oscuro es el tema base');
   console.log('check ui ok');
 })();
