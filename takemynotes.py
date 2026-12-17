@@ -3150,6 +3150,7 @@ HOTKEY_ASK = (0x0002 | 0x0001 | 0x4000, ord("P"))  # Ctrl+Alt+P: pregunta en viv
 #                                                 no: es la paleta de VS Code y la ventana privada
 TIPS = {"rec": "Grabar / detener (Ctrl+Shift+R)", "mic": "Cortar mi micrófono",
         "shot": "Captura de pantalla", "pause": "Pausar", "note": "Notas de la sesión",
+        "ask": "Preguntar sobre lo que se dijo (Ctrl+Alt+P)",
         "gear": "Configuración", "expand": "Abrir la ventana", "quit": "Cerrar",
         "lvl": "Nivel: micrófono · audio de la PC"}
 
@@ -3274,6 +3275,11 @@ def widget_icon(name, color, size=24, dpi_scale=1.0):
         rect((6, 5, 9, 19), 1, color); rect((15, 5, 18, 19), 1, color)
     elif name == "play":
         line([(8, 5), (19, 12), (8, 19), (8, 5)])
+    elif name == "ask":                   # globo de diálogo con un «?»
+        rect((3, 4, 21, 17), 4)
+        line([(8, 17), (7, 21), (12, 17)])
+        line([(10, 9), (10.6, 7.6), (12, 7.1), (13.4, 7.6), (14, 9), (12, 11), (12, 12.4)])
+        line([(12, 14.6), (12, 14.7)])
     elif name == "note":
         line([(14, 4), (5, 4), (4, 5), (4, 19), (5, 20), (19, 20), (20, 19), (20, 14)])
         line([(10, 14), (11, 10), (18, 3), (21, 6), (14, 13), (10, 14)])
@@ -3305,22 +3311,23 @@ class Widget:
     """Pill flotante. Distribución fija a propósito: los botones de sesión (micro, cámara, pausa)
     se dibujan SIEMPRE y solo se apagan cuando no se está grabando. Antes aparecían y
     desaparecían, y el pill quedaba con un hueco de 78 px que se veía disparejo."""
-    W, H, R = 400, 54, 20               # R: radio de las esquinas de abajo, lo usa in_pill()
+    W, H, R = 426, 54, 20               # R: radio de las esquinas de abajo, lo usa in_pill()
     EAR = 12                            # radio de la oreja cóncava a cada lado, fuera del cuerpo
     TAB_W, TAB_H = 79, 10               # plegado: la pestañita (codenotch: #rest)
     ANIM = 360                          # ms del plegado/desplegado
     PEEK = 2500                         # ms que queda abierto solo cuando hay algo nuevo
     FOLD_DELAY = 700                    # ms sin el mouse encima antes de plegarse
 
-    NEEDS_REC = ("mic", "shot", "pause")    # inertes sin grabación en curso (ver _hit)
+    NEEDS_REC = ("mic", "shot", "pause", "ask")    # inertes sin grabación en curso (ver _hit)
     # x de cada control. Un solo sitio: el dibujo y los tests salen de acá, y selftest verifica
     # que ningún halo se pise con otro ni se salga del pill redondeado.
     GRIP, DOT, CLOCK = 18, 34, 46
     LVL = 116                           # barritas de nivel (micro, PC), a la derecha del reloj
-    MIC, SHOT, PAUSE = 162, 188, 214    # controles de la sesión
-    SEP = 234                           # separador, centrado entre los dos grupos de halos
-    NOTE, GEAR, EXPAND = 254, 280, 306  # controles de la app
-    REC, QUIT = 340, 376
+    MIC, SHOT, PAUSE, ASK = 162, 188, 214, 240   # controles de la sesión. ASK (17/12, P7): el
+                                        # Ctrl+Alt+P sin acordarse del atajo; el pill creció 26 px
+    SEP = 260                           # separador, centrado entre los dos grupos de halos
+    NOTE, GEAR, EXPAND = 280, 306, 332  # controles de la app
+    REC, QUIT = 366, 402
     HALO, RECR = 13, 15                 # radios: halo de un botón chico, y el círculo de grabar
     # En los lados el notch es vertical (54 de ancho): los controles van en columna en las
     # mismas posiciones, pero el reloj, las barritas y el estado se apilan en vez de ir en fila.
@@ -3392,6 +3399,7 @@ class Widget:
         self._btn("mic", self._mute)
         self._btn("shot", self._shot)
         self._btn("keep", self._keep)
+        self._btn("ask", self._open_ask)
         self._btn("note", self._open_notes)
         self._btn("gear", lambda: launch_window("settings"))
         self._btn("expand", launch_window)
@@ -3576,7 +3584,7 @@ class Widget:
         if abs(a - self.REC) <= self.RECR:
             return "rec"
         if 14 <= d <= 40:
-            for tag in ("mic", "shot", "pause", "note", "gear", "expand", "quit"):
+            for tag in ("mic", "shot", "pause", "ask", "note", "gear", "expand", "quit"):
                 if abs(a - getattr(self, tag.upper())) <= self.HALO:
                     return tag
         lvl = self._ax("lvl")
@@ -4093,6 +4101,7 @@ class Widget:
         icon(self.SHOT, "shot", halo(self.SHOT, "shot")[0], "shot")
         icon(self.PAUSE, "play" if self.pause_t0 else "pause",
              halo(self.PAUSE, "pause")[0], "pause")
+        icon(self.ASK, "ask", halo(self.ASK, "ask")[0], "ask")
         # separador: a la izquierda los controles de la sesión, a la derecha los de la app.
         # Sin él son seis iconos seguidos y no se lee que son dos grupos distintos.
         c.create_line(*P(self.SEP, 19), *P(self.SEP, 35), fill=p["edge"], tags="drag")
@@ -5083,7 +5092,7 @@ def window_main():
 
 def selftest():
     # íconos del widget: del tamaño pedido en cada escala, y el mismo objeto la segunda vez
-    for name in ("mic", "mic_off", "shot", "pause", "play", "note", "gear",
+    for name in ("mic", "mic_off", "shot", "pause", "play", "ask", "note", "gear",
                  "expand", "quit", "record", "stop"):
         for scale in (1.0, 1.5, 2.0):
             image = widget_icon(name, "#123456", 24, scale)
@@ -5301,7 +5310,7 @@ def selftest():
     # A ojo no se nota (el halo solo aparece 140 ms al tocar), así que va acá: es geometría pura.
     W, H, R, V = Widget.W, Widget.H, Widget.R, vars(Widget)
     areas = {k: (V[k] - Widget.HALO, V[k] + Widget.HALO)
-             for k in ("MIC", "SHOT", "PAUSE", "NOTE", "GEAR", "EXPAND", "QUIT")}
+             for k in ("MIC", "SHOT", "PAUSE", "ASK", "NOTE", "GEAR", "EXPAND", "QUIT")}
     areas["REC"] = (Widget.REC - Widget.RECR, Widget.REC + Widget.RECR)
     for a, b in ((a, b) for a in areas for b in areas if a < b):
         gap = max(areas[a][0], areas[b][0]) - min(areas[a][1], areas[b][1])
@@ -5312,7 +5321,7 @@ def selftest():
                 assert in_pill(x, y, W, H, R), f"el halo de {k} se sale del pill en ({x},{y})"
     # y el bloque del reloj no puede llegar a meterse debajo del primer botón
     assert Widget.CLOCK + 103 <= min(areas["MIC"]), "el estado se solapa con el micro"
-    assert Widget.SEP == (areas["PAUSE"][1] + areas["NOTE"][0]) // 2, \
+    assert Widget.SEP == (areas["ASK"][1] + areas["NOTE"][0]) // 2, \
         "el separador tiene que quedar centrado entre los dos grupos, no pegado a uno"
     assert in_pill(Widget.GRIP - 2, 21, W, H, R), "el asa de arrastre se sale por la izquierda"
     assert Widget.TAB_W < Widget.W and Widget.EAR <= Widget.R
@@ -6274,6 +6283,16 @@ def selftest():
     w.events = []
     # tooltips: por coordenadas, así que sobreviven al repintado de cada tick
     assert w._tip_at(Widget.REC, 26) == "rec" and w._tip_at(Widget.GEAR, 27) == "gear"
+    assert w._tip_at(Widget.ASK, 27) == "ask" and "ask" in Widget.NEEDS_REC   # P7, 17/12
+    rec_, live_ = w.recording, w.live
+    w.recording = False
+    w._hit("ask", w._open_ask)
+    assert w.label == "dale grabar primero", w.label
+    w.recording, w.live = True, rec_ or object()      # grabando: abre «Preguntar sobre la reunión»
+    w._hit("ask", w._open_ask)
+    assert w.ask_win and w.ask_win.winfo_exists()
+    w.ask_win.destroy()
+    w.recording, w.live = rec_, live_
     assert w._tip_at(Widget.LVL + 2, 20) == "lvl" and w._tip_at(Widget.GRIP, 27) is None
     assert all(hasattr(Widget, k.upper()) for k in TIPS), "cada tooltip necesita su x"
     w._set_tip("gear"); w._show_tip()
@@ -6534,7 +6553,7 @@ def selftest():
         w.edge = e; w._place(); w._animate(1, instant=True)
         cw, ch = w._size()
         assert (cw < ch) == (e in ("left", "right")), e
-        for tag in ("rec", "mic", "shot", "pause", "note", "gear", "expand", "quit", "drag"):
+        for tag in ("rec", "mic", "shot", "pause", "ask", "note", "gear", "expand", "quit", "drag"):
             x1, y1, x2, y2 = w.c.bbox(tag)
             assert -1 <= x1 and x2 <= cw + 1 and -1 <= y1 and y2 <= ch + 1, (e, tag, w.c.bbox(tag))
         for tag in ("rec", "gear", "lvl"):
