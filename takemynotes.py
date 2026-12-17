@@ -3280,6 +3280,77 @@ def dark_mode(theme):
         return False
 
 
+@lru_cache(maxsize=256)
+def widget_icon(name, color, size=24, dpi_scale=1.0):
+    """Los íconos del widget (17/12, hechos con Codex): trazo redondeado de 1,7 px sobre una
+    grilla de 24, dibujados a 4× con Pillow y reducidos con LANCZOS. El Canvas de Tk no suaviza
+    óvalos ni líneas, y los glifos ✎ ⚙ ⤡ ✕ dependían de la fuente: por eso se veían toscos.
+    Tk trabaja en píxeles lógicos; Windows escala el widget según los DPI del monitor."""
+    from PIL import Image, ImageDraw
+    import math
+    n = max(1, round(size * dpi_scale))
+    k = n * 4 / 24
+    im = Image.new("RGBA", (n*4, n*4))
+    d = ImageDraw.Draw(im)
+    w = max(1, round(1.7*k))
+
+    def line(points):
+        pts = [(round(x*k), round(y*k)) for x, y in points]
+        d.line(pts, fill=color, width=w, joint="curve")
+        for x, y in pts:
+            d.ellipse((x-w/2, y-w/2, x+w/2, y+w/2), fill=color)
+
+    def arc(box, start=0, end=360):
+        a, b, c, e = box
+        line([((a+c)/2+(c-a)/2*math.cos(math.radians(t)),
+               (b+e)/2+(e-b)/2*math.sin(math.radians(t)))
+              for t in range(start, end+1, 5)])
+
+    def rect(box, radius=2, fill=None, ink=color):
+        d.rounded_rectangle(tuple(round(v*k) for v in box), radius=round(radius*k),
+                            fill=fill, outline=ink, width=w)
+
+    if name in ("mic", "mic_off"):
+        rect((9, 3, 15, 14), 3)
+        arc((6, 7, 18, 18), 0, 180)
+        line([(12, 18), (12, 21)]); line([(9, 21), (15, 21)])
+        if name == "mic_off":
+            line([(3, 21), (21, 3)])
+    elif name == "shot":
+        line([(4, 8), (8, 8), (10, 5), (14, 5), (16, 8), (20, 8),
+              (21, 9), (21, 19), (20, 20), (4, 20), (3, 19), (3, 9), (4, 8)])
+        arc((8, 10, 16, 18))
+    elif name == "pause":
+        rect((6, 5, 9, 19), 1, color); rect((15, 5, 18, 19), 1, color)
+    elif name == "play":
+        line([(8, 5), (19, 12), (8, 19), (8, 5)])
+    elif name == "note":
+        line([(14, 4), (5, 4), (4, 5), (4, 19), (5, 20), (19, 20), (20, 19), (20, 14)])
+        line([(10, 14), (11, 10), (18, 3), (21, 6), (14, 13), (10, 14)])
+    elif name == "gear":
+        pts = []
+        for i in range(48):
+            a = math.radians(i*7.5)
+            r = 9 if i % 8 in (0, 1, 6, 7) else 7
+            pts.append((12+r*math.cos(a), 12+r*math.sin(a)))
+        line(pts+[pts[0]]); arc((9, 9, 15, 15))
+    elif name == "expand":
+        for v in (-1, 1):
+            line([(12+3*v, 12+9*v), (12+9*v, 12+9*v), (12+9*v, 12+3*v)])
+            line([(12+2*v, 12+2*v), (12+9*v, 12+9*v)])
+    elif name == "quit":
+        line([(6, 6), (18, 18)]); line([(18, 6), (6, 18)])
+    elif name in ("record", "stop"):
+        d.ellipse((0, 0, n*4-1, n*4-1), fill=color)
+        if name == "stop":
+            rect((8, 8, 16, 16), 1, "white", "white")
+        else:
+            d.ellipse(tuple(round(v*k) for v in (8, 8, 16, 16)), fill="white")
+    else:
+        raise ValueError(f"Unknown widget icon: {name}")
+    return im.resize((n, n), Image.Resampling.LANCZOS)
+
+
 class Widget:
     """Pill flotante. Distribución fija a propósito: los botones de sesión (micro, cámara, pausa)
     se dibujan SIEMPRE y solo se apagan cuando no se está grabando. Antes aparecían y
@@ -4055,51 +4126,36 @@ class Widget:
                           tags=tag)
             return shade(col, press), bg
 
-        # Micro / cámara / pausa: dibujados y no glyph, que no todas las Segoe UI los traen.
-        # Se dibujan SIEMPRE (apagados si no se graba): antes aparecían y desaparecían y el
-        # pill quedaba con un hueco de 78 px que se veía disparejo.
-        mc = "#ff3b30" if self._muted() else halo(self.MIC, "mic")[0]
-        x, y = base(self.MIC)
-        c.create_oval(x - 4, y + 16, x + 4, y + 28, fill=mc, outline="", tags="mic")
-        c.create_line(x, y + 28, x, y + 34, fill=mc, width=2, tags="mic")
-        c.create_line(x - 5, y + 34, x + 5, y + 34, fill=mc, width=2, tags="mic")
-        if self._muted():
-            c.create_line(x - 9, y + 37, x + 9, y + 15, fill=mc, width=2, tags="mic")
-        sc, bg = halo(self.SHOT, "shot")
-        x, y = base(self.SHOT)
-        c.create_rectangle(x - 8, y + 22, x + 8, y + 34, fill=sc, outline="", tags="shot")
-        c.create_rectangle(x - 4, y + 19, x + 4, y + 22, fill=sc, outline="", tags="shot")
-        c.create_oval(x - 3, y + 25, x + 3, y + 31, fill=bg, outline="", tags="shot")
-        pc, _ = halo(self.PAUSE, "pause")
-        x, y = base(self.PAUSE)
-        if self.pause_t0:
-            c.create_polygon(x - 4, y + 20, x - 4, y + 34, x + 8, y + 27,
-                             fill=pc, outline="", tags="pause")
-        else:
-            for dx in (-5, 2):
-                c.create_rectangle(x + dx, y + 20, x + dx + 3, y + 34, fill=pc,
-                                   outline="", tags="pause")
+        def icon(a, name, color, tag, size=24, cy=27):
+            from PIL import ImageTk
+            # Tk borra la imagen si nadie guarda el PhotoImage: se quedan acá entre redibujos
+            if not hasattr(self, "_icon_images"):
+                self._icon_images = {}
+            key = (name, color, size, 1.0)
+            if key not in self._icon_images:
+                self._icon_images[key] = ImageTk.PhotoImage(widget_icon(*key), master=self.root)
+            x, y = base(a)
+            c.create_image(x, y + cy, image=self._icon_images[key], tags=tag)
+
+        mc, _ = halo(self.MIC, "mic")
+        muted = self._muted()
+        icon(self.MIC, "mic_off" if muted else "mic", "#ff3b30" if muted else mc, "mic")
+        icon(self.SHOT, "shot", halo(self.SHOT, "shot")[0], "shot")
+        icon(self.PAUSE, "play" if self.pause_t0 else "pause",
+             halo(self.PAUSE, "pause")[0], "pause")
         # separador: a la izquierda los controles de la sesión, a la derecha los de la app.
         # Sin él son seis iconos seguidos y no se lee que son dos grupos distintos.
         c.create_line(*P(self.SEP, 19), *P(self.SEP, 35), fill=p["edge"], tags="drag")
-        for a, glyph, size, tag, col in ((self.NOTE, "✎", 15, "note", p["icon"]),
-                                         (self.GEAR, "⚙", 13, "gear", p["icon"]),
-                                         (self.EXPAND, "⤡", 12, "expand", p["icon"]),
-                                         (self.QUIT, "✕", 11, "quit", p["dim"])):
-            g, _ = halo(a, tag, col)      # el ✕ es p["dim"], no p["icon"]
-            x, y = base(a)
-            c.create_text(x, y + (27 if tag != "quit" else 26), text=glyph,
-                          font=("Segoe UI", size), fill=g, tags=tag)
+        for a, tag, col in ((self.NOTE, "note", p["icon"]),
+                            (self.GEAR, "gear", p["icon"]),
+                            (self.EXPAND, "expand", p["icon"]),
+                            (self.QUIT, "quit", p["dim"])):
+            icon(a, tag, halo(a, tag, col)[0], tag, cy=26 if tag == "quit" else 27)
         rc = "#ff3b30" if self.recording else "#0066cc"
         if self._pressed == "rec":
             rc = shade(rc, 0.78)
-        r = self.RECR - 2 if self._pressed == "rec" else self.RECR   # y se encoge un poco
-        x, y = base(self.REC)
-        c.create_oval(x - r, y + 26 - r, x + r, y + 26 + r, fill=rc, outline="", tags="rec")
-        if self.recording:
-            c.create_rectangle(x - 5, y + 21, x + 5, y + 31, fill="#fff", outline="", tags="rec")
-        else:
-            c.create_oval(x - 5, y + 21, x + 5, y + 31, fill="#fff", outline="", tags="rec")
+        r = self.RECR - 2 if self._pressed == "rec" else self.RECR
+        icon(self.REC, "stop" if self.recording else "record", rc, "rec", size=2*r, cy=26)
         self._shown = self._state()
 
     def _press(self, e):
@@ -5076,6 +5132,14 @@ def window_main():
 
 
 def selftest():
+    # íconos del widget: del tamaño pedido en cada escala, y el mismo objeto la segunda vez
+    for name in ("mic", "mic_off", "shot", "pause", "play", "note", "gear",
+                 "expand", "quit", "record", "stop"):
+        for scale in (1.0, 1.5, 2.0):
+            image = widget_icon(name, "#123456", 24, scale)
+            assert image.size == (round(24*scale), round(24*scale))
+            assert image is widget_icon(name, "#123456", 24, scale)
+
     # diagnóstico: la causa de un error en palabras, debajo del traceback
     assert "desconectó" in causa(RuntimeError("Error 0x88890004"))
     assert "Privacidad" in causa(RuntimeError("Error 0x80070005"))
