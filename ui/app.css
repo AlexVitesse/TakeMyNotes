@@ -220,9 +220,24 @@ mark.me{background:var(--star);color:#1d1d1f;font-weight:600}   /* te mencionaro
 .menu button:hover{background:var(--hover)}
 .menu button.danger{color:var(--warnfg)}
 .snip .at{font-weight:600;color:var(--muted-48)}
-.grp{margin:16px 12px 2px;font-size:13px;font-weight:700;color:var(--ink,inherit);user-select:none}
-.grp.co{cursor:pointer}
-.grp .n{font-weight:500;font-size:11px;color:var(--muted-48);margin-left:4px}
+/* Jerarquía de la barra (17/12): Empresa › Proyecto › sesiones, con una línea guía */
+.grp,.ph{display:flex;align-items:center;gap:7px;border-radius:10px;user-select:none}
+.grp{margin:3px 8px 0;padding:7px 10px;font-size:13.5px;font-weight:650;color:var(--ink)}
+.grp.co,.ph{cursor:pointer}
+.grp.co:hover,.ph:hover{background:var(--hover)}
+.grp.open{color:var(--blue)}
+.grp.inbox{margin-top:14px}
+.grp .nm,.ph .nm{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.grp .n,.ph .n{flex:none;font-size:11px;font-weight:600;color:var(--muted-48);
+  background:var(--hover);padding:1px 7px;border-radius:9999px}
+.grp .ico,.ph .ico{width:15px;height:15px;flex:none;color:var(--muted-48)}
+.grp.open .ico{color:var(--blue)}
+.chev{display:flex;flex:none;width:13px;color:var(--muted-48)}
+.chev .ico{width:13px!important;height:13px!important}
+.ph{margin:2px 8px 0 0;padding:5px 8px;font-size:13px;font-weight:600;color:var(--muted-80)}
+.tree{margin:2px 0 6px 22px;padding-left:6px;border-left:1px solid var(--edge)}
+.tree .sitem{margin:2px 8px 2px 0}
+.tree .rel{margin:10px 8px 2px 4px}
 .proj{display:flex;gap:8px}
 .proj input,.info input.tags{flex:1;min-width:0;padding:6px 10px;border-radius:8px;
   border:1px solid var(--muted-48);background:transparent;color:inherit;font:inherit}
@@ -319,7 +334,7 @@ audio::-webkit-media-controls-panel{background:transparent}
 /* Inline icons share the widget's rounded stroke language. */
 .ico{width:20px;height:20px;display:inline-block;vertical-align:middle;flex:none}
 .pill .ico,.menu .ico{width:16px;height:16px;margin-right:6px}
-.grp .ico{width:14px;height:14px}
+
 .star .ico{width:14px;height:14px}
 .iconbtn:hover{background:var(--hover)}
 .settings-page{padding:0;background:var(--page)}

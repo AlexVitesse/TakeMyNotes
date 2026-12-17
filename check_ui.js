@@ -43,7 +43,7 @@ const api = new Function('return (function(){' + js + `
   return {highlight, turnRows, turnsOf, activeTurn, mmss, rename, md, newNote, del,
           confirmYes, closeConfirm, openSettings, settingsSection, ico, setEdge, saveSettings, cancelSettings, getEdge:()=>edge, jsarg, delAudio, itemHtml, poll, showWidget,
           resync, setQuery:q=>query=q, setCur:c=>cur=c, sess:s=>sessions=s, setMe:n=>myName=n,
-          setTab:t=>tab=t, getCur:()=>cur, noteMarks, groupOf, ask, renderPane, renderList, fold,
+          setTab:t=>tab=t, getCur:()=>cur, noteMarks, groupOf, ask, renderPane, renderList, fold, foldProj,
           saveProject, projDoc};})()`)();
 
 // 7: la lista agrupa Bandeja › Empresa › Proyecto; plegar oculta; buscando es plana
@@ -53,16 +53,22 @@ api.sess([{ id: 'a', name: 'Suelta', date: '2026-10-01' },
           { id: 'd', name: 'Interna', project: 'Interno/TakeMyNotes' }]);
 api.renderList();
 let L = els['#list'].innerHTML;
-assert.ok(/Bandeja <span class="n">1<\/span>/.test(L), 'Bandeja con contador');
+const fila = (f, i, n) => `<span class="chev">${api.ico(f)}</span>${api.ico(i)}<span class="nm">${n}</span>`;
+assert.ok(/Bandeja<\/span><span class="n">1<\/span>/.test(L), 'Bandeja con contador');
 assert.ok(L.indexOf('ADM') < L.indexOf('Interno') && L.indexOf('Interno') < L.indexOf('Bandeja'),
   'proyectos arriba, la Bandeja al final');
-assert.ok(L.includes(api.ico('right')+' ADM') && !L.includes('Melaza dos') && L.includes('>2</span>'),
-  'las empresas arrancan plegadas, con su contador');
-assert.ok(L.includes(api.ico('right')+' Interno') && L.includes('Suelta'), 'la Bandeja, abierta');
+assert.ok(L.includes(fila('right', 'building', 'ADM')) && !L.includes('Melaza dos')
+  && L.includes('>2</span>'), 'las empresas arrancan plegadas, con su contador');
+assert.ok(L.includes(fila('right', 'building', 'Interno')) && L.includes('Suelta'), 'la Bandeja, abierta');
 api.fold('ADM');
 L = els['#list'].innerHTML;
-assert.ok(L.includes(api.ico('down')+' ADM') && L.includes('Melaza-1') && L.includes('Melaza dos')
-  && !L.includes('Interna'), 'desplegada solo la que se abrió');
+assert.ok(L.includes(fila('down', 'building', 'ADM')) && L.includes(fila('down', 'folder', 'Melaza-1'))
+  && L.includes('Melaza dos') && !L.includes('Interna'), 'desplegada: empresa › proyecto › sesiones');
+assert.ok(L.indexOf('class="tree"') < L.indexOf('Melaza dos'), 'las sesiones van sangradas');
+api.foldProj('ADM/Melaza-1');
+L = els['#list'].innerHTML;
+assert.ok(L.includes(fila('right', 'folder', 'Melaza-1')) && !L.includes('Melaza dos'), 'proyecto plegado');
+api.foldProj('ADM/Melaza-1');
 api.setQuery('melaza'); api.renderList();
 L = els['#list'].innerHTML;
 assert.ok(!L.includes('class="grp') && L.includes('· ADM/Melaza-1'), 'buscando: plana y con el proyecto');

@@ -182,6 +182,8 @@ const ICON={
   "copy": "<rect x=\"8\" y=\"8\" width=\"13\" height=\"13\" rx=\"2\"/><path d=\"M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3\"/>",
   "refresh": "<path d=\"M20 7v5h-5M4 17v-5h5M6 6a8 8 0 0 1 14 6M4 12a8 8 0 0 0 14 6\"/>",
   "bug": "<path d=\"M8 8h8v8a4 4 0 0 1-8 0ZM9 8V6a3 3 0 0 1 6 0v2M3 9l5 2m8 0 5-2M3 15h5m8 0h5M5 21l4-3m6 0 4 3M12 9v11\"/>",
+  "building": "<rect x=\"4\" y=\"3\" width=\"16\" height=\"18\" rx=\"2\"/><path d=\"M9 7h1M14 7h1M9 11h1M14 11h1M9 15h1M14 15h1M10 21v-3h4v3\"/>",
+  "inbox": "<path d=\"M3 13h5l1.5 3h5l1.5-3h5\"/><path d=\"M5.5 5h13l2.5 8v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-6Z\"/>",
   "folder": "<path d=\"M3 7V5a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7h18\"/>",
   "play": "<path d=\"m8 4 12 8-12 8Z\"/>",
   "note": "<path d=\"M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7M16 3l5 5M10 14l1-5 7-7 5 5-7 7Z\"/>",
@@ -454,6 +456,14 @@ function fold(co){
   try{localStorage.setItem('opened',JSON.stringify([...opened]));}catch(e){}
   renderList();
 }
+// Proyectos plegados a mano (abiertos por defecto dentro de su empresa), «Empresa/Proyecto»
+let shut=new Set();
+try{shut=new Set(JSON.parse(localStorage.getItem('shut')||'[]'));}catch(e){}
+function foldProj(k){
+  shut.has(k)?shut.delete(k):shut.add(k);
+  try{localStorage.setItem('shut',JSON.stringify([...shut]));}catch(e){}
+  renderList();
+}
 function renderList(){
   const V=visible();let h='';
   // Buscando, el orden es por relevancia y agrupar lo rompería: lista plana con el contador
@@ -464,15 +474,25 @@ function renderList(){
     // decenas de sesiones sin clasificar, arriba empujaba los proyectos hasta el fondo
     const inbox=V.filter(s=>!s.project),co={};
     for(const s of V)if(s.project){const[c,p='']=s.project.split('/');((co[c]??={})[p]??=[]).push(s);}
+    // Jerarquía (17/12): Empresa › Proyecto › sesiones, sangradas con una línea guía. Las
+    // empresas arrancan plegadas; sus proyectos, abiertos (se pliegan uno por uno).
+    const chev=f=>`<span class="chev">${ico(f?'right':'down')}</span>`;
     for(const c of Object.keys(co).sort()){
       const ps=co[c],n=Object.values(ps).reduce((a,x)=>a+x.length,0),f=!opened.has(c);
-      h+=`<div class="grp co" onclick='fold(${jsarg(c)})'>${ico(f?'right':'down')} ${esc(c)} <span class="n">${n}</span></div>`;
-      if(!f)for(const p of Object.keys(ps).sort())
-        h+=(p?`<div class="rel">${esc(p)}</div>`:'')+ps[p].map(itemHtml).join('');}
+      h+=`<div class="grp co${f?'':' open'}" onclick='fold(${jsarg(c)})'>${chev(f)}${ico('building')}<span class="nm">${esc(c)}</span><span class="n">${n}</span></div>`;
+      if(f)continue;
+      h+='<div class="tree">';
+      for(const p of Object.keys(ps).sort()){
+        if(!p){h+=ps[p].map(itemHtml).join('');continue;}
+        const k=c+'/'+p,fp=shut.has(k);
+        h+=`<div class="ph" onclick='foldProj(${jsarg(k)})'>${chev(fp)}${ico('folder')}<span class="nm">${esc(p)}</span><span class="n">${ps[p].length}</span></div>`;
+        if(!fp)h+='<div class="tree">'+ps[p].map(itemHtml).join('')+'</div>';}
+      h+='</div>';}
     if(inbox.length||!Object.keys(co).length){
-      h+=`<div class="grp">Bandeja <span class="n">${inbox.length}</span></div>`;let g=null;
+      h+=`<div class="grp inbox">${ico('inbox')}<span class="nm">Bandeja</span><span class="n">${inbox.length}</span></div><div class="tree">`;let g=null;
       for(const s of inbox){const k=groupOf(s.date);if(k!==g){g=k;h+=`<div class="rel">${esc(k)}</div>`;}
-        h+=itemHtml(s);}}
+        h+=itemHtml(s);}
+      h+='</div>';}
   }
   if(favOnly&&!V.length)h+='<div class="rel">Sin favoritos todavía</div>';
   if(related&&related.hits.length)      // sugerencias del buscador, siempre marcadas como tales
