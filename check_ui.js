@@ -11,6 +11,7 @@ const el = s => els[s] || (els[s] = {
   classList: { cls: new Set(), add(c) { this.cls.add(c); }, remove(c) { this.cls.delete(c); },
                contains(c) { return this.cls.has(c); } },
   focus() {},
+  setAttribute(k,v) { this[k]=v; },
 });
 const shown = s => el(s).classList.cls.has('show');
 global.document = { querySelector: el, querySelectorAll: () => [], addEventListener() {},
@@ -40,7 +41,7 @@ global.setInterval = () => {};
 
 const api = new Function('return (function(){' + js + `
   return {highlight, turnRows, turnsOf, activeTurn, mmss, rename, md, newNote, del,
-          confirmYes, closeConfirm, openSettings, setEdge, saveSettings, cancelSettings, getEdge:()=>edge, jsarg, delAudio, itemHtml, poll, showWidget,
+          confirmYes, closeConfirm, openSettings, settingsSection, ico, setEdge, saveSettings, cancelSettings, getEdge:()=>edge, jsarg, delAudio, itemHtml, poll, showWidget,
           resync, setQuery:q=>query=q, setCur:c=>cur=c, sess:s=>sessions=s, setMe:n=>myName=n,
           setTab:t=>tab=t, getCur:()=>cur, noteMarks, groupOf, ask, renderPane, renderList, fold,
           saveProject, projDoc};})()`)();
@@ -55,12 +56,12 @@ let L = els['#list'].innerHTML;
 assert.ok(/Bandeja <span class="n">1<\/span>/.test(L), 'Bandeja con contador');
 assert.ok(L.indexOf('ADM') < L.indexOf('Interno') && L.indexOf('Interno') < L.indexOf('Bandeja'),
   'proyectos arriba, la Bandeja al final');
-assert.ok(L.includes('▸ ADM') && !L.includes('Melaza dos') && L.includes('>2</span>'),
+assert.ok(L.includes(api.ico('right')+' ADM') && !L.includes('Melaza dos') && L.includes('>2</span>'),
   'las empresas arrancan plegadas, con su contador');
-assert.ok(L.includes('▸ Interno') && L.includes('Suelta'), 'la Bandeja, abierta');
+assert.ok(L.includes(api.ico('right')+' Interno') && L.includes('Suelta'), 'la Bandeja, abierta');
 api.fold('ADM');
 L = els['#list'].innerHTML;
-assert.ok(L.includes('▾ ADM') && L.includes('Melaza-1') && L.includes('Melaza dos')
+assert.ok(L.includes(api.ico('down')+' ADM') && L.includes('Melaza-1') && L.includes('Melaza dos')
   && !L.includes('Interna'), 'desplegada solo la que se abrió');
 api.setQuery('melaza'); api.renderList();
 L = els['#list'].innerHTML;
@@ -349,5 +350,18 @@ assert.strictEqual(els['#ta'].value.match(/— \d\d:\d\d —/g).length, 2);
   assert.ok(Buffer.byteLength(css) < 25000, 'app.css < 25 KB');
   assert.ok(!/<script[^>]+src=["']https?:/.test(html), 'sin scripts externos');
   assert.ok(/:root,:root\[data-theme=dark\]/.test(css), 'oscuro es el tema base');
+  const staticHTML=html.split('<script>')[0];
+  for(const id of ['gear','pill','pendb','qx','favf']){
+    assert.match(staticHTML,new RegExp('<button id="'+id+'"[^>]*data-icon="[^"]+"[^>]*>'));
+  }
+  assert.match(js,/querySelectorAll\('\[data-icon\]'\)/, 'los botones estáticos usan ico al cargar');
+  for(const button of html.matchAll(/<button\b[^>]*>([\s\S]*?)<\/button>/g)){
+    assert.ok(!/[\u2699\u{1f399}\u2611\u2605\u2606\u22ef\u2715\u25b8\u25be\u29c9\u21bb\u{1f41e}\u{1f4c2}\u25b6]/u.test(button[1]), 'botones sin glifos de iconos');
+  }
+  for(const k of ['recording','appearance','ai','system']){
+    assert.ok(staticHTML.includes('id="settings-'+k+'"'), 'sección presente: '+k);
+    assert.ok(staticHTML.includes('aria-controls="settings-'+k+'"'), 'navegación enlazada');
+  }
+  assert.ok(api.itemHtml({id:'x',fav:true}).includes(api.ico('starFilled')), 'favorito relleno');
   console.log('check ui ok');
 })();
