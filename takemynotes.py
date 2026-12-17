@@ -44,9 +44,6 @@ ECHO_SPAN = 40.0          # ningún segmento de Whisper dura más: hasta ahí se
 ECHO_SIM = 0.5            # solape de palabras por encima del cual son la misma frase
 ECHO_DUP = 0.6            # eco en más de esta fracción de las palabras del micro => micro sucio
 ECHO_MIN = 0.15           # y aportando menos que esto => no hay nada que separar, texto plano
-AEC_LAG_MS = 200          # cuánto se atrasa el micro antes del AEC (ver aec_mic). El de `minutes`
-                          # (praveenVnktsh/minutes#81, el micro llega 30-90 ms ANTES); falta
-                          # medirlo en esta PC con tools/eco.py (plan-2026-10-22, E3)
 # El tier gratis da 8000 tokens por minuto y Groq cuenta la ENTRADA MÁS el tope de salida que
 # pidas: los dos números de acá abajo tienen que sumar menos que eso o el request ni sale (413).
 CHAT_CHARS = 12000        # ~3.2k tokens de entrada por request
@@ -237,46 +234,6 @@ def write_mix(dst, paths):
         w.close()
 
 
-def aec_mic(mic_path, loop_path, dst):
-    """Quita del micro lo que sonó en la PC (WebRTC AEC3, con el loopback de referencia) y lo
-    escribe en dst. Con auriculares el micro capta lo que sale por ellos: 46 % del micro era
-    eco el 22/10 y 79 % el 05/10 (plan-2026-10-22, E4). drop_echo sigue detrás para lo que se
-    escape y para quien graba con parlantes.
-    El micro va AEC_LAG_MS atrasado respecto al loopback (AEC3 solo cancela eco que llega
-    DESPUÉS de la referencia, y la copia del micro puede llegar antes) y a la salida se recorta
-    ese atraso: dst queda alineado con el micro original. Devuelve dst, o None si no se pudo:
-    el AEC nunca tumba una transcripción, se sigue con el micro crudo."""
-    try:
-        from pywebrtc_audio import EchoCanceller
-    except ImportError:
-        log.warning("sin pywebrtc_audio: el micro va sin cancelar el eco")
-        return None
-    lag, nada = SR * AEC_LAG_MS // 1000, np.zeros(0, "float32")
-    try:
-        ec, w, skip, carry = EchoCanceller(SR), _open_wav(dst), lag, np.zeros(lag, "float32")
-        try:
-            for m, l in zip_longest(wav_chunks([mic_path]), wav_chunks([loop_path]),
-                                    fillvalue=nada):
-                n = max(len(m), len(l))
-                x = np.concatenate([carry, m, np.zeros(n - len(m), "float32")])
-                carry = x[n:]
-                y = ec.process(x[:n], np.pad(l, (0, n - len(l))))[skip:]
-                skip = max(0, skip - n)
-                w.writeframes(_to_i16(y))
-            if len(carry):
-                w.writeframes(_to_i16(ec.process(carry, np.zeros(len(carry), "float32"))[skip:]))
-        finally:
-            w.close()
-        return dst
-    except Exception:
-        log.exception("cancelar el eco de %s", mic_path)
-        try:
-            os.remove(dst)
-        except OSError:
-            pass
-        return None
-
-
 def wav_frames(path):
     if not os.path.exists(path):
         return 0
@@ -316,7 +273,8 @@ def chan_path(sid, which):
     return os.path.join(NOTAS, f"_{sid}_{which}.wav")
 
 
-CANALES = ("mic", "loop", "micaec")   # micaec: el micro sin eco, ver aec_mic
+CANALES = ("mic", "loop", "micaec")   # micaec: el micro del AEC, quitado el 17/12 (no bajaba el
+                                      # eco: 48 % -> 48 %). Queda para limpiar sesiones viejas
 
 
 APP_FILE = re.compile(r"(\d{8}_\d{6}(_shot\d+\.png|\.json|\.json\.bak|\.wav|\.md)|_.+\.wav|\.search\.db"
@@ -2299,12 +2257,6 @@ def _do_transcription(sid):
         client = Groq(api_key=st["key"], max_retries=4)
         me = speaker_label(st.get("name")) or MIC_LABEL   # "Eric:" en vez de "Yo:" si lo configuró
         mixed = not st.get("label_speakers", True)
-        if not (s.get("mic_silent") or s.get("loop_silent")):
-            set_stage(sid, "Quitando el eco…")
-            with timed("aec"):
-                clean = aec_mic(chans[0], chans[1], chan_path(sid, "micaec"))
-            if clean:                 # también al mezclar: sin AEC cada frase suena dos veces
-                chans[0] = clean
         jobs = ([(chans, "")] if mixed else
                 [([p], lbl) for p, lbl, silent in ((chans[0], me, s.get("mic_silent")),
                                                    (chans[1], THEM_LABEL, s.get("loop_silent")))
@@ -2519,11 +2471,8 @@ def auto_retry(owner=None):
                 if _patch(sid, lambda s: False if not _audio_huerfano(s)
                           else s.update(pid=os.getpid(), stage=GUARDANDO)):
                     log.info("termino el audio de %s", sid)
-                    mic = chan_path(sid, "micaec")      # el micro sin eco, si se llegó a hacer
-                    if not os.path.exists(mic):
-                        mic = chan_path(sid, "mic")
                     try:      # write_mix salta los canales que no están
-                        cerrar_audio(sid, [mic, chan_path(sid, "loop")],
+                        cerrar_audio(sid, [chan_path(sid, "mic"), chan_path(sid, "loop")],
                                      load_settings().get("keep_audio"))
                     finally:
                         set_stage(sid, "")
@@ -5210,35 +5159,6 @@ def selftest():
     assert not switch_chat(ns(models=ns(list=lambda: 1 / 0)))   # sin lista de modelos, no inventa
     logging.disable(logging.NOTSET)
     CHAT = prev
-
-    # eco del headset: AEC3 quita del micro lo que sonó en la PC y deja tu voz (plan 22/10, E4)
-    try:
-        import pywebrtc_audio  # noqa: F401
-    except ImportError:
-        print("aviso: sin pywebrtc_audio, no se prueba aec_mic")
-    else:
-        def dB(x):
-            return 20 * np.log10(rms(x) + 1e-12)
-        pc = (np.random.default_rng(0).standard_normal(6 * SR) * 0.1).astype("float32")
-        pc[4 * SR:] = 0                                      # la PC calla los 2 últimos s
-        mi = np.zeros(6 * SR, "float32")
-        mi[800:] = 0.3 * pc[:-800]                           # eco 50 ms tarde
-        voz = slice(4 * SR + SR // 2, 5 * SR + SR // 2)
-        mi[voz] += 0.1 * np.sin(2 * np.pi * 440 * np.arange(SR) / SR)
-        import tempfile
-        d_ = tempfile.mkdtemp()                              # todavía son las notas reales
-        f_ = [os.path.join(d_, f"{w_}.wav") for w_ in ("mic", "loop", "out")]
-        write_mono(f_[0], mi); write_mono(f_[1], pc)
-        assert aec_mic(*f_) == f_[2]
-        with wave.open(f_[2], "rb") as w_:
-            out = np.frombuffer(w_.readframes(w_.getnframes()), "<i2").astype("float32") / 32767
-        assert len(out) == len(mi), "el atraso se recorta: queda alineado con el micro"
-        eco_ = slice(3 * SR, 4 * SR)                         # el último s: AEC3 ya convergió
-        assert dB(mi[eco_]) - dB(out[eco_]) >= 20, (dB(mi[eco_]), dB(out[eco_]))
-        assert abs(dB(mi[voz]) - dB(out[voz])) <= 6, (dB(mi[voz]), dB(out[voz]))
-        for x in f_:
-            os.remove(x)
-        os.rmdir(d_)
 
     a = np.array([0.5, -0.5, 0.5], "float32")
     assert abs(np.abs(cleanup(a)).max() - 0.9) < 1e-4

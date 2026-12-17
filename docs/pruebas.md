@@ -26,7 +26,7 @@ Qué cubre, por área:
 | Resumen | tramos con notas y `HASTA AHORA`; fecha en el acta; `split_title`; `store_summary` no pisa el nombre y borra los tildes; `cuando()`; `con_relevo` |
 | Acciones | `acciones()` sobre la misma acta que `check_ui.js`; `toggle_done`; `pending()` |
 | Minuta | un solo request, con el acta y la duración calculada; error guardado en `min_error` |
-| Audio | `rms`, `has_voice`, `canal_mudo`, `cleanup`; `aec_mic` sobre eco sintético (≥20 dB menos, la voz propia dentro de 6 dB, alineado; se salta si no está el paquete); **25 min reales en 3 trozos** con su tiempo base; mezcla en streaming de 25 + 12 min; trozo mudo no se sube |
+| Audio | `rms`, `has_voice`, `canal_mudo`, `cleanup`; **25 min reales en 3 trozos** con su tiempo base; mezcla en streaming de 25 + 12 min; trozo mudo no se sube |
 | Transcripción de punta a punta | Groq falso: estado `done`, nombre desde el acta, `.wav` escrito, canales borrados; y el caso en que la sesión se borra en medio (1.3); y una sesión que ya no existe (3.1) |
 | Diálogo | `dialog_turns`, `format_dialog`, tope de turno, eco (`drop_echo`) con casos reales |
 | Concurrencia | ver [concurrencia.md](concurrencia.md#cómo-se-prueba) |
@@ -66,9 +66,6 @@ Lo que depende de layout, de hardware o de servicios reales:
   derecho para fijar, tooltips y bloc del lado de adentro.
 - **Instalador**: instalar, usar cada acceso del menú Inicio, actualizar con la app abierta,
   desinstalar y comprobar que `notas\` sigue.
-- **Eco con headset** (AEC3, `aec_mic`): en una reunión real, `tools/eco.py` sobre los canales
-  que guarda el modo diagnóstico. Los pasos están en «Pendiente» de
-  [reunion-2026-10-22.md](reunion-2026-10-22.md).
 - **Calidad del acta y de la minuta**: con 3 reuniones reales (una corta, una con eco, una larga),
   comparando contra las actas anteriores. Ningún test automático dice si el acta es buena.
 

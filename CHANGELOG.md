@@ -11,17 +11,20 @@ El detalle y el *por qué* de cada decisión están en los mensajes de commit (`
   en lugar de `gemini-3.7-flash` (20 por día y 503 a cada rato). Si un modelo se agota o se
   satura, pasa solo al siguiente de `GEMINI_ALT` (`3.5-flash-lite`, `4-hydrogen`, `3.8-flash`) y
   Groq queda al final. Solo el acta de Groq queda provisoria (P2).
+- **Íconos del widget** nuevos: trazo parejo y suavizados (Pillow a 4×), en lugar de las formas
+  del Canvas y los glifos de Segoe UI.
+- **Empresas plegadas por defecto** en la lista de la ventana; la Bandeja va abierta.
+- **Menos CPU al grabar**: la captura de audio pasa de ~15 % de un núcleo a 2-6 %.
+
+### Quitado
+
+- **El AEC del micro** (WebRTC AEC3 y `pywebrtc-audio`), que se había agregado sin publicar. Medido
+  sobre una reunión real, no bajaba el eco (48 % → 48 %). El eco lo sigue sacando `drop_echo`.
 
 ### Agregado
 
-- **Eco con auriculares, quitado del audio**: antes de transcribir, el micro pasa por WebRTC
-  AEC3 con el audio de la PC como referencia. Con un headset, el micro capta lo que suena en
-  los auriculares (46 % de eco el 22/10). Reemplaza el silenciado por energía del `.wav` de
-  auditoría, que borraba la voz propia al hablar encima de otro. Falta medirlo en una reunión
-  real (`docs/plan-2026-10-22.md`, E3).
 - **Modo diagnóstico**: guarda los canales del micro y del loopback, y anota en el log cada
-  frase descartada como eco, con su par. `tools/eco.py` mide sobre ese par el retardo y cuánto
-  baja el eco.
+  frase descartada como eco, con su par. `tools/eco.py` mide sobre ese par el retardo y el eco.
 - **Capturas de la reunión cuando no se ve quién habla** (modo diagnóstico): tras 60 s sin el
   borde de «hablando», guarda la ventana de la reunión en `notas/.app/<sesión>_spkNN.png` (6 como
   mucho, una cada 5 min). Es la evidencia para arreglar quién habla con pantalla compartida
