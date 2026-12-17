@@ -2,7 +2,7 @@
 - Sin argumentos: widget flotante NATIVO (Tkinter, transparente, ligero). Graba y transcribe.
 - --window: ventana grande estilo Apple (pywebview). Lee la carpeta notas/. Se abre a demanda.
 Los dos procesos se comunican por archivos en notas/ (nada de llamadas entre hilos)."""
-import os, re, sys, json, difflib, time, wave, base64, ctypes, socket, logging, sqlite3, threading, datetime, subprocess
+import os, re, sys, json, difflib, time, types, wave, base64, ctypes, socket, logging, sqlite3, threading, datetime, subprocess
 from bisect import bisect_left, bisect_right
 from concurrent.futures import ThreadPoolExecutor
 from ctypes import wintypes
@@ -764,12 +764,22 @@ def ocr_events(sid):
 CHECK_BLOCKS = 16         # cada cuántos bloques (~128 ms c/u, ~2 s) se mira si cambió el default
 
 
+# soundcard, mientras espera audio, duerme un cuarto del período mínimo del dispositivo (~0,75 ms)
+# y en cada vuelta pide ese período por COM: unas mil vueltas por segundo y por canal, el 15 % de
+# un núcleo solo por tener los dos canales abiertos (medido el 17/12 con py-spy y tools/medir.py).
+# Con 20 ms como mínimo: 2-6 %, sin muestras perdidas ni discontinuidades (el búfer es de 128 ms).
+# Se le cambia el `time` a su módulo, no el de todos.
+_SC_TIME = types.SimpleNamespace(**{k: getattr(time, k) for k in dir(time) if not k.startswith("_")})
+_SC_TIME.sleep = lambda s: time.sleep(max(s, 0.02))
+
+
 @contextmanager
 def com_mta():
     """soundcard inicializa COM solo en el hilo que lo importa: otro hilo que lo use tiene que
     hacerlo él, o falla con 0x800401f0 apenas muere el hilo del import (la 2.ª grabación).
     El import va antes: si encuentra COM ya inicializado (S_FALSE) lo toma como error."""
-    import soundcard  # noqa: F401
+    import soundcard.mediafoundation as mf
+    mf.time = _SC_TIME
     ole = ctypes.windll.ole32
     hr = ole.CoInitializeEx(None, 0)          # COINIT_MULTITHREADED
     try:
@@ -5424,6 +5434,12 @@ def selftest():
         return "acta"
     assert con_relevo(solo_lite_falla, c, "n", "t", None) == "acta"
     assert vistos == GEMINI_ALT[:2] and c.respondio == GEMINI_ALT[1], vistos
+    # 17/12: soundcard espera audio de a 20 ms como mínimo, no de a 0,75 (15 % de un núcleo)
+    with com_mta():
+        import soundcard.mediafoundation as mf
+    t0 = time.perf_counter()
+    mf.time.sleep(0.0007)
+    assert mf.time is _SC_TIME and time.perf_counter() - t0 >= 0.018 and mf.time.time is time.time
     # auditoría 17/12: Gemini colgado no se reintenta (ni el último, sin relevo), y el título
     # también pasa por la cadena
     class APITimeoutError(Exception):
