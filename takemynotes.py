@@ -673,18 +673,25 @@ def clean_tile_name(lines):
     return max(out, key=lambda x: sum(c.isalpha() for c in x), default="")
 
 
-def name_speakers(segs, speakers, me):
+def name_speakers(segs, speakers, me, participants=None):
     """5.4: cada segmento de «Los demás» toma el nombre que más se solapa con él en la línea de
     tiempo `speakers` [(offset, nombre)], si cubre al menos el 30% del segmento. Quien graba no:
-    su voz no sale por la PC, y si su mosaico se marcó es un retraso del borde. -> segmentos"""
+    su voz no sale por la PC, y si su mosaico se marcó es un retraso del borde.
+    17/12: si en pantalla hay UNA persona además de quien graba, «Los demás» es ella. Zoom en
+    vista de orador no pinta el borde (20261217_134025, Eric y Angel) y la reunión entera
+    quedaba como «Los demás». -> segmentos"""
+    yo = _fold(me).split()[:1]
+    otros = [n for n in participants or [] if n and _fold(n).split()[:1] != yo]
+    # ponytail: participants es lo que el OCR vio en pantalla; si se le escapa un tercero con la
+    # cámara apagada, su voz queda con el nombre del otro. Contrastar con el «Participants N».
+    solo = otros[0] if len(otros) == 1 else ""
     pts = sorted((float(t), n) for t, n in speakers or [])
-    if not pts:
+    if not pts and not solo:
         return segs
     spans = [(t, pts[i + 1][0] if i + 1 < len(pts) else float("inf"), n)
              for i, (t, n) in enumerate(pts) if n]
     # ponytail: por nombre de pila. Otro «Eric» en la reunión queda como «Los demás»; comparar
     # el nombre completo cuando el OCR del mosaico lo traiga entero y estable.
-    yo = _fold(me).split()[:1]
     out = []
     for t, lbl, x, *e in segs:
         if lbl == THEM_LABEL:
@@ -697,6 +704,8 @@ def name_speakers(segs, speakers, me):
             n = max(tot, key=tot.get, default="")
             if n and tot[n] >= 0.3 * (fin - t) and _fold(n).split()[:1] != yo:
                 lbl = n
+            elif solo:
+                lbl = solo
         out.append((t, lbl, x, *e))
     return out
 
@@ -2288,7 +2297,8 @@ def _do_transcription(sid):
                         if lbl != me or len(x.split()) >= 6]
                 warn.append("el micrófono captó el audio de la PC, así que no se pudieron "
                             "separar los hablantes (usá auriculares)")
-            segs = name_speakers(segs, s.get("speakers"), me)   # 5.4: «Los demás» -> quién
+            segs = name_speakers(segs, s.get("speakers"), me,    # 5.4: «Los demás» -> quién
+                                 s.get("participants"))
         upd["segments"], upd["asr"] = seg_dicts(segs), ASR
         upd["turns"] = dialog_turns(segs)      # con tiempo: la ventana sincroniza el audio
         upd["transcript"] = format_dialog(segs)   # plano: es lo que se indexa y lo que va a Groq
@@ -4340,7 +4350,9 @@ class Widget:
         if rec.lost:                      # un canal sin dispositivo hasta el final; si se
             warn.append("se perdió el dispositivo de audio")   # recuperó, lo dice switches()
         if rec.switches():
-            warn.append(f"cambió el audio a mitad ({rec.switches()})")
+            # 17/12: solo al log. Conectar o quitar los audífonos a mitad es lo normal y la
+            # grabación ya sigue al dispositivo nuevo; en la ventana se leía como un error
+            log.info("%s: cambió el audio a mitad (%s)", sid, rec.switches())
         if idle_stop:
             warn.append("detenida por inactividad")
         # La hora de la sesión es la de INICIO, que es justo lo que ya lleva el sid. Esto se
@@ -6391,6 +6403,12 @@ def selftest():
     assert [x[1] for x in out] == ["Ana Ruiz", "Eric", THEM_LABEL, THEM_LABEL, "Juan Ruiz",
                                    THEM_LABEL], out
     assert name_speakers([(1, THEM_LABEL, "a")], [], "Yo") == [(1, THEM_LABEL, "a")]
+    # 17/12: reunión de dos, sin borde (Zoom en vista de orador): «Los demás» es el otro
+    dos = name_speakers([(1, THEM_LABEL, "a", 3), (4, "Eric", "b", 6)], [], "Eric",
+                        ["Eric Vazquez", "Angel Maldonado"])
+    assert [x[1] for x in dos] == ["Angel Maldonado", "Eric"], dos
+    assert name_speakers([(1, THEM_LABEL, "a")], [], "Eric", ["Eric V", "Ana", "Luis"]) \
+        == [(1, THEM_LABEL, "a")], "con dos o más otros no se adivina"
     w.rec_speakers = [(3.0, "Ana Ruiz"), (9.0, ""), (12.0, "Juan Alberto Ruiz")]
     w.rec_people.update(["Juan Alberto", "Juan Alberto", "Pedro Paz", "Pedro Paz"]); w.rec_samples = 2
     assert w._extra() == {"participants": ["Ana Ruiz", "Juan Alberto Ruiz", "Pedro Paz"],
