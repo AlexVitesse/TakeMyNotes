@@ -582,6 +582,33 @@ def uia_probe(hwnd, muestras=60, tope=30):
     return out
 
 
+# P5 (17/12): Meet expone los nombres de los mosaicos por UIA como ControlType.Text (sesión
+# 20261110_120309: los 8 participantes, en 65 ms). Una sola foto del árbol, sin captura ni OCR.
+UIA_TEXT_PS = r"""
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+$w = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]$hwnd)
+$c = New-Object System.Windows.Automation.PropertyCondition(
+    [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+    [System.Windows.Automation.ControlType]::Text)
+foreach ($e in $w.FindAll([System.Windows.Automation.TreeScope]::Descendants, $c)) {
+    if ($e.Current.Name) { $e.Current.Name }
+}
+"""
+
+
+def uia_texts(hwnd):
+    """Los textos de la ventana según UI Automation -> [str]; [] si falla."""
+    return run_ps(f"$hwnd = {int(hwnd)}\n" + UIA_TEXT_PS, "UIA de participantes", timeout=30)
+
+
+def title_of(hwnd):
+    u = ctypes.windll.user32
+    b = ctypes.create_unicode_buffer(512)
+    u.GetWindowTextW(hwnd, b, 512)
+    return b.value
+
+
 # Palabras de la interfaz de Zoom/Meet/Teams que el OCR lee junto a los nombres
 UI_WORDS = set("""mute unmute share screen participants chat reactions record recording more leave
 end view gallery speaker video audio security apps whiteboards notes zoom workplace meeting host
@@ -612,7 +639,8 @@ def names_in(lines):
 # en 28 de 61 capturas reales, todas con el nombre bien.
 # ponytail: por color. Teams y Meet sin medir: una captura con alguien hablando alcanza para
 # agregar el suyo. Si una app cambia de tema, agregar el color nuevo.
-SPEAKING_RGB = [(0, 255, 145)]            # Zoom
+SPEAKING_RGB = [(0, 255, 145),            # Zoom
+                (89, 204, 240)]           # Meet, medido el 17/12 en 20261110_120309 (3 de 5)
 SPEAKING_TOL = 60                         # suma de las diferencias por canal
 TILE_MIN = (60, 40)                       # un mosaico más chico que esto no es un mosaico
 
@@ -638,8 +666,11 @@ def speaking_rect(a):
         for i, (y0, x0, n0) in enumerate(rows):
             for y1, x1, n1 in reversed(rows[i + 1:]):
                 if (y1 - y0 >= TILE_MIN[1] and abs(x1 - x0) <= 4 and abs(n1 - n0) <= 8
-                        and m[y0:y1, x0:x0 + 5].any(1).mean() > .8
-                        and m[y0:y1, x0 + n0 - 5:x0 + n0].any(1).mean() > .8
+                        # costados con margen hacia afuera: Zoom redondea las esquinas, la
+                        # línea de arriba arranca ~7 px adentro del costado (17/12: por eso no
+                        # se encontraba ninguno de los 21 bordes de las capturas reales)
+                        and m[y0:y1, max(0, x0 - 10):x0 + 5].any(1).mean() > .8
+                        and m[y0:y1, x0 + n0 - 5:x0 + n0 + 10].any(1).mean() > .8
                         and m[y0 + 6:y1 - 6, x0 + 6:x0 + n0 - 6].mean() < .5):   # borde, no bloque
                     return x0, y0, n0, y1 - y0 + 1
     return None
@@ -660,6 +691,33 @@ def tile_name(im, rect):
         except OSError:
             pass
     return clean_tile_name(lines)
+
+
+# P4 (17/12): en la vista de orador de Zoom (42 de 61 capturas reales sin borde) el que habla
+# ocupa el mosaico grande y su nombre va en una etiqueta abajo a la izquierda. En las cuatro
+# variantes medidas (con o sin barra, con chat, pantalla completa) cae en esta franja.
+ORADOR = (0, .80, .55, 1.0)               # fracciones de la ventana: x0, y0, x1, y1
+
+
+def orador_crop(im):
+    w, h = im.size
+    x0, y0, x1, y1 = ORADOR
+    return im.crop((int(w * x0), int(h * y0), int(w * x1), int(h * y1)))
+
+
+def orador_name(im):
+    """El nombre de la etiqueta del mosaico grande (vista de orador) -> '' si no se lee.
+    names_in deja afuera los botones de la barra («Audio», «Video»: una sola palabra)."""
+    crop = orador_crop(im)
+    p = os.path.join(NOTAS, f"_orador_{os.getpid()}.png")
+    try:
+        crop.resize((crop.width * 2, crop.height * 2)).save(p)
+        return (names_in(ocr_png(p)) or [""])[0]
+    finally:
+        try:
+            os.remove(p)
+        except OSError:
+            pass
 
 
 def clean_tile_name(lines):
@@ -3551,8 +3609,12 @@ class Widget:
         leerla; queda solo el texto. En un hilo: el OCR tarda ~2 s."""
         p = os.path.join(NOTAS, f"_people_{os.getpid()}.png")
         try:
-            grab_png(p, hwnd)
-            gente = set(names_in(ocr_png(p)))
+            # Meet: los nombres por UIA, exactos y sin captura. Zoom y Teams no los exponen
+            # (23/10): OCR. Si UIA no trae ninguno (Meet cambió), también OCR.
+            gente = set(names_in(uia_texts(hwnd))) if title_of(hwnd).startswith("Meet") else set()
+            if not gente:
+                grab_png(p, hwnd)
+                gente = set(names_in(ocr_png(p)))
             self.rec_people.update(gente)
             self.rec_samples += 1
             log.debug("participantes en pantalla (muestra %d): %s", self.rec_samples,
@@ -4318,6 +4380,7 @@ class Widget:
         # mosaicos en ese rato, el nombre puede salir corrido hasta el siguiente OCR."""
         cache, last = {}, None
         sin_borde, n_spk, ult_spk = 0, 0, 0
+        orador = (None, "", 0)                # (huella de la etiqueta, nombre, cuándo se leyó)
         while self.recording and self.rec_id == sid:
             time.sleep(2)                     # cada 2 s: name_speakers mira solapes, no instantes
             m = meeting_now()
@@ -4358,6 +4421,14 @@ class Widget:
                     n = (difflib.get_close_matches(n, vistos, 1, .85) or [n])[0] if n else n
                     cache[k] = (n, time.time())
                 name = cache[k][0]
+            elif im is not None and "zoom" in title_of(m[0]).lower():
+                # P4: sin borde en Zoom, la vista de orador. El OCR (~2 s) solo cuando cambia la
+                # etiqueta: una huella de 48×12 en grises, que cuesta microsegundos
+                huella = np.asarray(orador_crop(im).convert("L").resize((48, 12)), np.int16)
+                if (orador[0] is None or np.abs(huella - orador[0]).mean() > 8
+                        or time.time() - orador[2] > 300):
+                    orador = (huella, orador_name(im), time.time())
+                name = orador[1]
             if name != last and self.rec_id == sid:
                 last = name
                 self.rec_speakers.append((t, name))
@@ -6342,6 +6413,27 @@ def selftest():
     rec_ = w.recording; w.recording = False
     w._set_hover("mic"); assert w._hov is None, "sin grabar, el micro no se anima"
     w.recording = rec_
+    # P5 (17/12): en Meet los participantes salen de UIA (fixture: los textos de la sesión del
+    # 10/11, anonimizados), sin captura; en Zoom, OCR como siempre
+    meet = ["Alvaro Cerpa", "Rosales Piñon", "Se ha quitado el botón Volver a Meet de la pantalla",
+            "compras", "meet.google.com", "Patricia Marín"]
+    g_ = {k: globals()[k] for k in ("uia_texts", "title_of", "grab_png", "ocr_png")}
+    vistos_ = []
+    globals().update(uia_texts=lambda h: meet, title_of=lambda h: "Meet - ksx-khyw-wxh",
+                     grab_png=lambda *a: vistos_.append("captura"),
+                     ocr_png=lambda p: ["Ana Ruiz"])
+    try:
+        gente_ = (w.rec_people, w.rec_samples)
+        w.rec_people, w.rec_samples = type(w.rec_people)(), 0
+        w._people(1)
+        assert set(w.rec_people) == {"Alvaro Cerpa", "Rosales Piñon", "Patricia Marín"}, w.rec_people
+        assert not vistos_, "Meet no captura ni hace OCR"
+        globals()["title_of"] = lambda h: "Zoom Meeting"
+        w._people(1)
+        assert "Ana Ruiz" in w.rec_people and vistos_ == ["captura"], "Zoom: OCR"
+    finally:
+        globals().update(g_)
+        w.rec_people, w.rec_samples = gente_
     rec_, live_ = w.recording, w.live
     w.recording = False
     w._hit("ask", w._open_ask)
@@ -6439,6 +6531,18 @@ def selftest():
     lleno = _I.new("RGB", (400, 300)); _D.Draw(lleno).rectangle((50, 50, 300, 200), fill=SPEAKING_RGB[0])
     assert speaking_rect(np.asarray(lleno)) is None, "un bloque verde no es un mosaico"
     assert speaking_rect(np.zeros((300, 400, 3), np.uint8)) is None
+    # 17/12: Zoom redondea las esquinas: la línea de arriba arranca 7 px adentro del costado
+    red = np.zeros((300, 400, 3), np.uint8)
+    red[50, 107:213] = red[117, 104:216] = SPEAKING_RGB[0]       # arriba y abajo, recortadas
+    red[57:111, 100] = red[57:111, 219] = SPEAKING_RGB[0]        # costados, más afuera
+    assert speaking_rect(red), "miniatura con esquinas redondeadas"
+    # P4: la etiqueta del mosaico grande en la vista de orador; los botones no son nombres
+    o_ = globals()["ocr_png"]
+    globals()["ocr_png"] = lambda p: ["Audio", "Video", "Angel Maldonado", "Participants"]
+    try:
+        assert orador_name(_I.new("RGB", (971, 515))) == "Angel Maldonado"
+    finally:
+        globals()["ocr_png"] = o_
     assert clean_tile_name(["Ox", "Felipe Antonio's screen", "Juan Alberto Ruiz"]) == "Juan Alberto Ruiz"
     assert clean_tile_name(["%", ""]) == ""
     # 5.4: «Los demás» toma el nombre del que hablaba; quien graba y lo poco solapado no
