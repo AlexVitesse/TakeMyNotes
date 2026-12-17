@@ -12,6 +12,7 @@ está hecha por dentro** y **por qué**, para quien vaya a tocar el código.
 | [interfaz.md](interfaz.md) | Widget y ventana: controles, pestañas, atajos de teclado, vista Pendientes |
 | [instalador.md](instalador.md) | `build.bat`, el instalador de Inno Setup, el menú Inicio y los argumentos del `.exe` |
 | [pruebas.md](pruebas.md) | Qué cubre `--selftest` y qué cubre `check_ui.js`, y lo que hay que probar a mano |
+| [plan-2026-12-17.md](plan-2026-12-17.md) | Todo gratis con Gemini y Groq, la ventana con el aspecto de DevFlow, medir antes de Rust y estandarizar para Windows. Hecho: el acta con Gemini Flash-Lite en cadena y 26 actas rehechas |
 | [plan-2026-11-10.md](plan-2026-11-10.md) | Todo lo pendiente al 10/11 y lo que dejaron 20 reuniones sin documentar: el acta casi siempre cae en gpt-oss, el AEC no baja el eco del 10 %, Meet por UIA, 3,9 GB de canales. Hecho: acta provisoria rehecha sola (P2) y el 413. Investigado: Cloudflare como relevo gratis de gpt-oss (P10, sin hacer) |
 | [plan-2026-10-23-tramos.md](plan-2026-10-23-tramos.md) | Transcribir de 5 en 5 min durante la reunión, para que al detener falte solo el último tramo (plan, sin hacer) |
 | [plan-2026-10-23.md](plan-2026-10-23.md) | La reunión del 23/10: la lectura de pantalla no corría (arreglado), quién habla con pantalla compartida, otra ventana encima, el micro cortado, el AEC sin medir y la reunión real de las 17:30 (vista de orador, UIA sin chat, acta con 413) |

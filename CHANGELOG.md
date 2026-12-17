@@ -5,6 +5,13 @@ El detalle y el *por qué* de cada decisión están en los mensajes de commit (`
 
 ## [Sin publicar]
 
+### Cambiado
+
+- **El acta, con Gemini Flash-Lite**: `gemini-3.1-flash-lite` (unas 500 por día y 2-7 s por acta)
+  en lugar de `gemini-3.7-flash` (20 por día y 503 a cada rato). Si un modelo se agota o se
+  satura, pasa solo al siguiente de `GEMINI_ALT` (`3.5-flash-lite`, `4-hydrogen`, `3.8-flash`) y
+  Groq queda al final. Solo el acta de Groq queda provisoria (P2).
+
 ### Agregado
 
 - **Eco con auriculares, quitado del audio**: antes de transcribir, el micro pasa por WebRTC

@@ -65,7 +65,12 @@ TRAMO_OUT = 3072          # los tramos salen en 400-800 tokens: pedir 4096 era p
 TEMP = 0.3                # esto es extracción: el 1.0 por defecto da actas distintas en cada
                           # corrida e inventa más
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
-GEMINI_CHAT = "gemini-3.7-flash"
+GEMINI_CHAT = "gemini-3.1-flash-lite"   # 17/12: Lite da ~500 por día (Flash, 20) y contesta en
+                          # 2-7 s; probado con dos reuniones reales, el acta sale tan buena como
+                          # la de Flash. Los Flash grandes daban 503 a cada rato (17 en 8 días).
+GEMINI_ALT = [GEMINI_CHAT, "gemini-3.5-flash-lite", "gemini-4-hydrogen", "gemini-3.8-flash"]
+                          # relevos de Gemini en orden, antes de caer a Groq: la cuota es por
+                          # modelo. Los dos grandes son gratis pero el 17/12 tardaban 1-3 min.
 GEMINI_CHARS = 400000     # ~100k tokens: la reunión entera en un request, sin trocear
 GEMINI_OUT = 32768        # los flash de Gemini razonan largo y el "pensar" sale de este mismo
                           # balde: con 8192 (el número que venía de Groq, donde lo limita el TPM)
@@ -1549,25 +1554,33 @@ def chat_client(st=None):
     if st.get("gemini_key") and es_de_groq(elegido) and st.get("key"):
         # eligió un modelo de Groq (openai/gpt-oss-120b) teniendo las dos keys: Groq resume y
         # Gemini queda de relevo, con su modelo por defecto
-        from openai import OpenAI
-        g = OpenAI(api_key=st["gemini_key"], base_url=GEMINI_URL, max_retries=0, timeout=240)
-        g.modelo, g.trozo, g.tope, g.tramo_out, g.relevo = GEMINI_CHAT, GEMINI_CHARS, GEMINI_OUT, None, None
-        c.modelo, c.relevo = elegido, g
+        c.modelo, c.relevo = elegido, _gemini(st, GEMINI_CHAT)
         return c
     if st.get("gemini_key"):
-        # El SDK de Groq NO sirve acá aunque el endpoint sea compatible: pega
-        # "/openai/v1/chat/completions" a la base_url y Gemini espera "/chat/completions".
-        # Importado dentro para que quien no use Gemini no necesite el paquete.
-        from openai import OpenAI
-        # timeout: sin él, un 503 de «demanda alta» tardó 5 minutos en llegar (08/10). 240 y no
-        # 180: un acta buena tardó 166 s (23/10) y varias se cortaron a los 180 (N1 del 10/11)
-        g = OpenAI(api_key=st["gemini_key"], base_url=GEMINI_URL, max_retries=0, timeout=240)
-        g.modelo, g.trozo, g.tope = elegido or GEMINI_CHAT, GEMINI_CHARS, GEMINI_OUT
-        g.tramo_out = None
-        g.relevo = c if st.get("key") else None
+        # Una cadena: el elegido (o Lite), los demás de GEMINI_ALT, y Groq al final. Cada
+        # eslabón tiene su propia cuota diaria, así que un 429 o un 503 pasa al siguiente.
+        # ponytail: con los cuatro saturados por timeout son hasta 4×2×240 s antes de Groq; si
+        # pasa, timeout más corto para los grandes.
+        primero = elegido or GEMINI_CHAT
+        g = c if st.get("key") else None
+        for m in reversed([primero] + [m for m in GEMINI_ALT if m != primero]):
+            x = _gemini(st, m)
+            x.relevo, g = g, x
         return g
     c.modelo = elegido or CHAT
     return c
+
+
+def _gemini(st, modelo):
+    """Cliente de Gemini sin relevo. El SDK de Groq NO sirve acá aunque el endpoint sea
+    compatible: pega "/openai/v1/chat/completions" a la base_url y Gemini espera
+    "/chat/completions". Importado dentro para que quien no use Gemini no necesite el paquete.
+    timeout: sin él, un 503 de «demanda alta» tardó 5 minutos en llegar (08/10). 240 y no 180:
+    un acta buena tardó 166 s (23/10) y varias se cortaron a los 180 (N1 del 10/11)."""
+    from openai import OpenAI
+    g = OpenAI(api_key=st["gemini_key"], base_url=GEMINI_URL, max_retries=0, timeout=240)
+    g.modelo, g.trozo, g.tope, g.tramo_out, g.relevo = modelo, GEMINI_CHARS, GEMINI_OUT, None, None
+    return g
 
 
 def es_de_groq(modelo):
@@ -1855,8 +1868,8 @@ def con_relevo(fn, client, *args):
             raise
         log.warning("%s no pudo (%s), repito con %s", getattr(client, "modelo", "?"),
                     str(e)[:80], getattr(rel, "modelo", "?"))
-        r = fn(rel, *args)
-        client.respondio = getattr(rel, "modelo", None)
+        r = con_relevo(fn, rel, *args)        # el relevo puede tener el suyo: la cadena entera
+        client.respondio = rel.respondio
         return r
 
 
@@ -2432,10 +2445,11 @@ REHACIENDO = "Rehaciendo el acta con Gemini…"
 
 
 def marca_relevo(c):
-    """{modelo, n, t} si el acta la escribió el relevo y el preferido era Gemini; si no, None.
-    Con un modelo de Groq elegido a propósito, gpt-oss no es provisorio: es la elección."""
+    """{modelo, n, t} si el acta la escribió Groq y el preferido era Gemini; si no, None.
+    Con un modelo de Groq elegido a propósito, gpt-oss no es provisorio: es la elección. Otro
+    Gemini de la cadena (Lite agotado, contestó el 3.5) tampoco: el acta ya es de Gemini."""
     r = getattr(c, "respondio", None)
-    if r and r != getattr(c, "modelo", None) and not es_de_groq(getattr(c, "modelo", CHAT)):
+    if r and es_de_groq(r) and not es_de_groq(getattr(c, "modelo", CHAT)):
         return {"modelo": r, "n": 0, "t": time.time()}
     return None
 
@@ -2459,7 +2473,10 @@ def rehacer_acta(sid):
         if es_de_groq(c.modelo):      # sacaron la key de Gemini: ya no hay con qué mejorarla
             _patch(sid, acta_relevo=None, stage=None)
             return False
-        c.relevo = None
+        x = c                             # la cadena de Gemini sí, Groq al final no
+        while x.relevo is not None and not es_de_groq(x.relevo.modelo):
+            x = x.relevo
+        x.relevo = None
         text = summarize_text(c, s.get("notes", ""), s.get("transcript", ""), None, cuando(s))
     except Exception as e:
         log.warning("acta de %s: Gemini sigue sin poder (%s)", sid, str(e)[:80])
@@ -5364,12 +5381,18 @@ def selftest():
     c = chat_client({"key": "gsk_x", "gemini_key": "AIza_x"})
     assert (c.modelo, c.trozo, c.tope) == (GEMINI_CHAT, GEMINI_CHARS, GEMINI_OUT)
     assert str(c.base_url).startswith(GEMINI_URL[:40]), c.base_url
-    assert c.relevo is not None and c.relevo.modelo == CHAT   # y Groq espera detrás
-    assert chat_client({"gemini_key": "AIza_x"}).relevo is None    # sin key de Groq no hay relevo
+    cadena, x = [], c
+    while x is not None:
+        cadena.append(x.modelo); x = x.relevo
+    assert cadena == GEMINI_ALT + [CHAT], cadena      # los Gemini en orden, y Groq al final
+    x = chat_client({"gemini_key": "AIza_x"})    # sin key de Groq: la cadena termina en Gemini
+    while x.relevo is not None:
+        x = x.relevo
+    assert x.modelo == GEMINI_ALT[-1]
     # modelo fijado a mano: manda sobre el preferido, pero el relevo entra con el suyo, que es
     # el único que se sabe que existe (si el nombre elegido está mal, el relevo tiene que salvar)
     c2 = chat_client({"key": "gsk_x", "gemini_key": "AIza_x", "chat_model": "gemini-otro"})
-    assert c2.modelo == "gemini-otro" and c2.relevo.modelo == CHAT
+    assert c2.modelo == "gemini-otro" and c2.relevo.modelo == GEMINI_ALT[0]
     assert chat_client({"key": "gsk_x", "chat_model": "  otro  "}).modelo == "otro"
     # un modelo de Groq elegido con las dos keys: resume Groq, Gemini de relevo
     c3 = chat_client({"key": "gsk_x", "gemini_key": "AIza_x", "chat_model": "openai/gpt-oss-120b"})
@@ -5380,11 +5403,19 @@ def selftest():
     vistos = []
     def falla_con_gemini(cl, *a):
         vistos.append(cl.modelo)
-        if cl.modelo == GEMINI_CHAT:
+        if cl.modelo.startswith("gemini"):
             raise RuntimeError("cuota diaria agotada")
         return "acta"
     assert con_relevo(falla_con_gemini, c, "notas", "texto", None) == "acta"
-    assert vistos == [GEMINI_CHAT, CHAT], vistos
+    assert vistos == GEMINI_ALT + [CHAT] and c.respondio == CHAT, vistos
+    vistos.clear()                           # Lite con 503: contesta el segundo, no se va a Groq
+    def solo_lite_falla(cl, *a):
+        vistos.append(cl.modelo)
+        if cl.modelo == GEMINI_CHAT:
+            raise RuntimeError("503")
+        return "acta"
+    assert con_relevo(solo_lite_falla, c, "n", "t", None) == "acta"
+    assert vistos == GEMINI_ALT[:2] and c.respondio == GEMINI_ALT[1], vistos
     def siempre_falla(cl, *a):
         raise RuntimeError("los dos caídos")
     try:                                     # sin relevo, el error sube: no se traga en silencio
@@ -5846,6 +5877,8 @@ def selftest():
     assert marca and marca["modelo"] == CHAT and marca["n"] == 0
     g.respondio = GEMINI_CHAT
     assert marca_relevo(g) is None, "contestó Gemini: no es provisoria"
+    g.respondio = GEMINI_ALT[1]
+    assert marca_relevo(g) is None, "otro Gemini de la cadena tampoco"
     gq = chat_client({"key": "gsk_x", "gemini_key": "AIza_x", "chat_model": "openai/gpt-oss-120b"})
     gq.respondio = "openai/gpt-oss-120b"
     assert marca_relevo(gq) is None, "gpt-oss elegido a propósito no es provisorio"
@@ -5862,7 +5895,7 @@ def selftest():
             if isinstance(r, Exception):
                 raise r
             return ns(choices=[ns(message=ns(content=r), finish_reason="stop")])
-        f = ns(chat=ns(completions=ns(create=create)), relevo="no se usa", modelo=GEMINI_CHAT,
+        f = ns(chat=ns(completions=ns(create=create)), relevo=None, modelo=GEMINI_CHAT,
                trozo=GEMINI_CHARS, tope=GEMINI_OUT, tramo_out=None)
         return f
     globals()["chat_client"] = gemini_falso

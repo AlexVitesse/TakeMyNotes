@@ -90,8 +90,9 @@ estorba y abre la ventana grande solo cuando la necesitas. Todo queda en tu disc
   **antecedentes** («este tema ya se vio en S003, el 15/08»). Las fotos van en el **resumen del
   proyecto**, debajo de lo que ilustran.
 - **Copiar** acta o minuta; la minuta se guarda sola en `notas/<proyecto>/minutas/`.
-- **Gemini** (`gemini-3.7-flash`) resume y **Groq** (`openai/gpt-oss-120b`) es su respaldo; al
-  revés si eliges un modelo de Groq en ⚙.
+- **Gemini** (`gemini-3.1-flash-lite`) resume; si se agota o está saturado pasa solo a
+  `gemini-3.5-flash-lite`, `gemini-4-hydrogen` y `gemini-3.8-flash`, y **Groq**
+  (`openai/gpt-oss-120b`) es el último respaldo. Al revés si eliges un modelo de Groq en ⚙.
 - **Chat** por sesión: "¿qué acordamos sobre X?".
 
 </td>
@@ -310,8 +311,8 @@ reunión en `notas/.app/<sesión>_spkNN.png` y lo anota como `sin borde 60 s: �
 que comparten los demás: borrarlas a mano, con los canales, al apagar el modo diagnóstico.
 
 `chat_model` existe porque los catálogos cambian sin avisar —Groq retiró `llama-3.3-70b-versatile`
-de un día para otro— y porque **la cuota gratuita de Gemini es por modelo**: agotado
-`gemini-3.7-flash` se sigue con `gemini-3.5-flash` cambiando una palabra. Si el nombre no empieza
+de un día para otro— y porque **la cuota gratuita de Gemini es por modelo**. La app ya rota
+sola entre los modelos de `GEMINI_ALT`; el campo sirve para poner uno nuevo adelante. Si el nombre no empieza
 con `gemini` (p. ej. `openai/gpt-oss-120b`), resume Groq y Gemini queda de respaldo.
 
 **Por qué Gemini y no gpt-oss** (probado el 08 y 09/10 con reuniones reales): Groq gratis no deja
