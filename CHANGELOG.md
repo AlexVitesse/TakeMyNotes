@@ -3,7 +3,242 @@
 Formato: [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/).
 El detalle y el *por qué* de cada decisión están en los mensajes de commit (`git log`).
 
-## [Unreleased]
+## [Sin publicar]
+
+### Cambiado
+
+- **El acta, con Gemini Flash-Lite**: `gemini-3.1-flash-lite` (unas 500 por día y 2-7 s por acta)
+  en lugar de `gemini-3.7-flash` (20 por día y 503 a cada rato). Si un modelo se agota o se
+  satura, pasa solo al siguiente de `GEMINI_ALT` (`3.5-flash-lite`, `4-hydrogen`, `3.8-flash`) y
+  Groq queda al final. Solo el acta de Groq queda provisoria (P2).
+- **Íconos del widget** nuevos: trazo parejo y suavizados (Pillow a 4×), en lugar de las formas
+  del Canvas y los glifos de Segoe UI.
+- **Empresas plegadas por defecto** en la lista de la ventana; la Bandeja va abierta.
+- **Menos CPU al grabar**: la captura de audio pasa de ~15 % de un núcleo a 2-6 %.
+
+### Quitado
+
+- **El AEC del micro** (WebRTC AEC3 y `pywebrtc-audio`), que se había agregado sin publicar. Medido
+  sobre una reunión real, no bajaba el eco (48 % → 48 %). El eco lo sigue sacando `drop_echo`.
+
+### Agregado
+
+- **Modo diagnóstico**: guarda los canales del micro y del loopback, y anota en el log cada
+  frase descartada como eco, con su par. `tools/eco.py` mide sobre ese par el retardo y el eco.
+- **Capturas de la reunión cuando no se ve quién habla** (modo diagnóstico): tras 60 s sin el
+  borde de «hablando», guarda la ventana de la reunión en `notas/.app/<sesión>_spkNN.png` (6 como
+  mucho, una cada 5 min). Es la evidencia para arreglar quién habla con pantalla compartida
+  (`docs/plan-2026-10-23.md`, H3).
+
+- **Acta provisoria, rehecha sola**: si Gemini está saturado y el acta sale de gpt-oss, queda
+  marcada como provisoria en la ventana. El barrido automático la rehace con Gemini a los 10 min,
+  30 min y 2 h. No la toca si ya tildaste acciones o hiciste la minuta.
+- **El acta tiene secciones PEDIDOS y CIFRAS**: lo que se pidió, con la respuesta, y los números
+  que se dieron. Un «sí se puede» ya no cuenta como decisión, y las muletillas («¿se acuerdan?»)
+  no salen como preguntas abiertas.
+
+### Corregido
+
+- **Una reunión larga se quedaba sin acta** (413 al resumir los resúmenes de los tramos con
+  Groq): ahora el tramo que no entra se parte en dos y se sigue. Gemini espera hasta 240 s antes
+  de pasar al relevo; antes eran 180 s, y un acta buena había tardado 166 s.
+- **El acta fallaba con Groq en reuniones de más de ~20 min** (413, «Request too large») cuando
+  Gemini no respondía: el último paso medía solo el texto y no las instrucciones ni las notas.
+  Ahora mide el request entero y, si no entra, resume los resúmenes otra vez.
+- **El widget se queda abierto mientras transcribe**: ahora se asoma al empezar y al
+  terminar, y se pliega en medio. Un acta lenta lo dejaba minutos encima de la pantalla.
+- **La lectura de pantalla no corría desde el 08/10**: dos funciones sumaban al mismo contador y
+  la que mira la reunión no llegaba nunca a su turno. No andaban el «¿grabo?» al abrir una
+  reunión, la lista de participantes, el nombre real tras la antesala de Teams ni la sonda de
+  UIA. Quién habla sí, porque va aparte.
+- **Quién habla, con la reunión minimizada o tapada**: con Zoom minimizado se le seguía
+  atribuyendo todo al último que habló; ahora queda como «nadie». La ventana se captura ella
+  misma (`PrintWindow`), así que se lee aunque otra la tape. Si eso falla y se recorta del
+  escritorio, un borde verde de otra app ya no se toma por un mosaico.
+
+- **Audio roto si se cerraba el widget justo al terminar de transcribir**: quedaba un `.wav` de
+  0 bytes y los canales crudos para siempre. Ahora el barrido automático termina el `.wav` y
+  borra los canales (`docs/reunion-2026-10-22.md`). Si también se cierra durante ese rescate,
+  el barrido siguiente lo vuelve a tomar.
+
+## [1.0006] — 2026-10-21
+
+Fase 5 (`docs/plan-2026-10-21.md`): quién habla en Zoom, preguntas en vivo y capturas en
+WebP. Incluye también lo hecho entre el 08 y el 10/10 (logs con la causa, diagnóstico, actas).
+
+### Agregado
+
+- **Quién habla** (con «Leer la pantalla»): en Zoom, cada segundo se busca el mosaico con el
+  borde verde de «hablando» y se lee su nombre. Al transcribir, cada frase de «Los demás» toma el
+  nombre del que hablaba en ese momento. Los que hablaron entran a los participantes, y un nombre
+  que sale en menos del 25% de las muestras (un título de pantalla compartida) ya no.
+- **Capturas en WebP**: al publicarse, cada captura nueva pasa de PNG a WebP calidad 90, un
+  cuarto del tamaño (28 MB → 7 MB medido en 61 capturas reales). El OCR se hace antes, sobre el
+  PNG. Las ya publicadas como `.png` no se tocan.
+- **Preguntas en vivo** (Ctrl+Alt+P o la bandeja, mientras se graba): la respuesta sale
+  de los últimos 10 minutos, transcritos con el mismo Whisper a medida que se pregunta, y de
+  las actas anteriores del proyecto. La ventana no sale al compartir pantalla.
+- **Sonda de UIA en modo diagnóstico**: con «Leer la pantalla» activada, al minuto de detectar la
+  reunión la app anota en el log (`uia: …`) lo que expone su ventana. Reemplaza
+  `tools/poc_pantalla.ps1`, que había que correr a mano.
+- **Nombre de la reunión mientras se graba**: Teams arranca en la antesala («Unión a la reunión»)
+  y ahora gana el nombre real al entrar; un código de Meet no pisa un nombre. Sin la letra de
+  orden de las salas de Zoom («m) OFICINA FAS» → «OFICINA FAS»).
+
+- **Logs con la causa**: debajo de cada error, «Causa probable: …» en palabras (los códigos de
+  Windows de audio, archivo en uso, disco lleno, ruta larga, sin red, cuota). El error de captura
+  dice qué canal y si era una grabación o el monitor del «¿Grabo?».
+- **Modo diagnóstico** (⚙, apagado por defecto): el log anota cada paso con su tiempo, y la
+  ventana lo que tarde más de 0,3 s. ⚙ → «Abrir logs».
+- **Fotos en el resumen del proyecto**: `resumen/proyecto.md` cita las capturas que ilustran algo
+  (diagrama, arquitectura, pantalla) como `S003/E002` y el programa pone la imagen debajo.
+- **Elegir quién resume**: un modelo de Groq en ⚙ «Modelo para los resúmenes»
+  (`openai/gpt-oss-120b`) hace que resuma Groq aunque haya key de Gemini, que queda de relevo.
+  Vacío o `gemini-…` = resume Gemini.
+
+### Cambiado
+
+- **Acta nueva, más clara y más precisa**: título; EN RESUMEN (2–4 frases); DECIDIDO; ACCIONES
+  agrupadas por responsable y en infinitivo; BLOQUEOS Y PREGUNTAS; OTROS PUNTOS
+  (Propuesto/Descartado/Ya entregado); QUIÉNES al final. Una sección vacía no se escribe.
+  Reglas de precisión: cada línea se puede señalar en la transcripción; nada de preguntas
+  propias ni ya contestadas; cada cosa en una sola sección; las reglas que fija quien dirige van
+  como decididas; «Los demás», «Yo», empresas y tratamientos («Inge») no son personas; el lado
+  de cada uno solo si se dijo; **nunca contraseñas** (sale `[contraseña]`).
+- **La minuta va sin fotos**: cita las capturas; las imágenes viven en el resumen del proyecto.
+- **El resumen vuelve a Gemini** (09/10): probado con dos reuniones reales, `gpt-oss-120b` por
+  tramos copiaba contraseñas, inventaba preguntas y repetía cosas entre secciones aunque el
+  prompt lo prohíba; Gemini, de una pasada, no. gpt-oss queda de relevo.
+
+### Corregido
+
+- **El widget se perdía**: «Abrir widget» decía «ya está abierto» sin mostrarlo; ahora lo trae
+  al frente. Se reacomoda solo si cambia la pantalla (resolución, monitor, barra) y reafirma el
+  «siempre encima»; con una app en pantalla completa se apoya en el borde real.
+- **Cerrar el widget transcribiendo**: con la ventana abierta ya no pregunta; la ventana
+  retoma las transcripciones a medias (el reintento automático corre en los dos procesos).
+- **Eco con audífonos**: si el micrófono capta la PC, se conservan tus frases de 6+ palabras.
+- **Participantes por OCR**: se unen los nombres cortados y el acta no lista uno por uno a
+  quien solo salió en pantalla, ni títulos con pinta de nombre.
+- **Acta lenta con Gemini saturado**: con relevo, un reintento y pasa a Groq; tope de 3 min.
+  Groq no: su 429 por minuto se espera hasta 4 veces (antes pasaba a Gemini al 2º).
+- **Tramos cortados** en reuniones densas: tope de salida del tramo 2048 → 3072.
+- **Actas cortadas al cerrar**: si el widget se cierra resumiendo, la ventana retoma el acta.
+- **Resumen del proyecto**: un acta que no cabía se recortaba y se marcaba hecha; ahora va entera.
+- **Mover una sesión de proyecto** cambia su código (S001 → S002) también dentro de la minuta.
+- **Renombrar un hablante** cambia también el texto publicado, no solo los segmentos.
+
+## [1.0005] — 2026-10-05
+
+Fase 4 del plan del 02/10: leer la pantalla de la reunión. Todo detrás de una opción nueva en
+Configuración, **«Leer la pantalla de la reunión», apagada por defecto**, y solo mientras se
+graba.
+
+### Agregado
+
+- **Detecta la reunión** (Zoom, Meet, Teams) por el título de su ventana: el *¿Grabo?* sale
+  apenas se abre, y el nombre de la reunión queda como título si el acta no trae uno.
+- **Capturas que se pueden buscar**: el OCR de Windows (local, sin cuota) lee cada captura al
+  terminar de transcribir. Buscar algo que solo se vio en pantalla encuentra la sesión y lleva
+  al minuto de la captura; la minuta y `capturas.json` lo usan para describirla.
+- **Quiénes estaban**: cada 60 s, OCR de la ventana de la reunión; los nombres que se repiten
+  llegan al acta como «PARTICIPANTES EN PANTALLA».
+- `tools/poc_pantalla.ps1`: la prueba de concepto para medir qué expone cada app.
+
+### Pendiente
+
+- **Quién habla** (F4.3) y **preguntas en vivo** (F4.5) esperan la prueba de concepto en Teams y
+  Meet: en Zoom, la ventana de la reunión no expone ningún nombre por UI Automation.
+
+## [1.0004] — 2026-10-05
+
+Fase 3 del plan del 02/10: los documentos del proyecto. Llena las carpetas `resumen/` y `bugs/`
+que dejó la fase 2. Todo a pedido, con un botón por proyecto en la pestaña Info: cada uno es 1
+request y lee solo las actas nuevas desde la última vez.
+
+### Agregado
+
+- **Resumen del proyecto** (`resumen/proyecto.md`): la plantilla de Dani (descripción, alcance,
+  solución, beneficios, limitaciones, mejoras, estado, decisiones e historial), citando la sesión
+  de cada cosa (`S003`). Se actualiza sin borrar lo anterior.
+- **Bugs** (`bugs/BUG-###.md`): uno por problema detectado o resuelto, con la sesión y las
+  capturas de evidencia. Sin causa o solución dicha en la reunión: «No se identificó».
+- **Antecedentes en la minuta**: «Antecedentes: S001 (01/08)» cuando los temas de la reunión ya
+  salieron en una anterior del mismo proyecto. El acta trae sus temas en el mismo request.
+
+## [1.0003] — 2026-10-04
+
+Fase 2 del plan del 02/10: la estructura de carpetas de Dani. **Mueve archivos de `notas/`:
+respaldar la carpeta antes de actualizar.**
+
+### Agregado
+
+- `notas/` es una bóveda que se abre en Obsidian: cada sesión se publica en
+  `notas/<Empresa>/<Proyecto>/` (o `_Bandeja/`) con la fuente original
+  (`sesiones/S###_….json`: transcripción con segmentos, notas y eventos), sus capturas
+  (`media/S###/`) y su minuta (`minutas/`). `resumen/` y `bugs/` quedan listas para la fase 3.
+- Proyecto activo en la bandeja de Windows (se elige antes de grabar), y Empresa / Proyecto /
+  tags en la pestaña Info. Cambiarlo mueve los archivos.
+- La lista de sesiones se agrupa por Empresa › Proyecto, con la Bandeja al final; las empresas
+  se pliegan.
+- Importación: copiar `notas/` (o un proyecto) a otra instalación y las sesiones aparecen al
+  abrir la ventana.
+- Las capturas son eventos con su minuto exacto, y la minuta las cita (`S001/E003`) con la
+  imagen debajo.
+- La búsqueda dice en qué minuto aparece lo buscado y el clic lleva ahí.
+- Configuración → «Publicar todas las sesiones», para las de antes.
+
+### Cambiado
+
+- El estado interno de la app (JSON de trabajo, audio, índice, logs) se mudó a `notas/.app/`.
+  La migración es automática al abrir.
+- La minuta sale en markdown con el formato de Dani: objetivo, temas, decisiones, acuerdos
+  como casillas, riesgos y referencias.
+- El acta: un DESCARTADO sin motivo dicho lo dice, y una ACCIÓN es solo lo que alguien dijo que
+  va a hacer.
+
+### Corregido
+
+- El audio guardado tenía eco cuando el micrófono del headset captaba lo que sonaba en los
+  audífonos. Con eco alto, el micro se silencia donde suena la PC.
+
+### Quitado
+
+- «Exportar .md» de la pestaña Info: la minuta se publica sola. En su lugar, «Abrir carpeta».
+
+## [1.0002] — 2026-10-02
+
+Fase 1 del plan del 02/10 (`docs/plan-2026-10-02.md`): grabación y widget.
+
+### Corregido
+
+- **Cambiar de audífonos a mitad de la reunión grababa silencio.** Se seguía grabando el
+  dispositivo de antes, que `soundcard` devuelve en ceros sin dar error (sesión
+  `20261002_170608`: 22 minutos perdidos). Ahora la grabación sigue al dispositivo por defecto
+  de Windows y avisa «audio → <nombre>». Si un dispositivo desaparece (USB, Bluetooth), el canal
+  ya no deja de grabar: rellena el hueco con silencio y sigue con el que quede.
+- Cortar el micrófono dejaba su audio más corto que el de la PC (los minutos de lo dicho después
+  quedaban adelantados). Ahora se graba silencio en ese tramo.
+- El aviso «error de captura de audio» salía aunque el canal se recuperara solo al desconectar
+  los audífonos. Ahora solo avisa si se quedó sin dispositivo hasta el final.
+
+### Agregado
+
+- Icono de la app y en la bandeja de Windows: mostrar/ocultar el widget, grabar o detener, abrir
+  las sesiones y salir.
+- «¿Grabo?»: si hablas 20 s, o hablan los dos lados de una llamada, sin estar grabando, el notch
+  te lo pregunta. Se apaga en Configuración.
+- El portable crea los accesos del Escritorio y de Inicio en el primer arranque. Configuración →
+  «Iniciar con Windows».
+
+### Cambiado
+
+- El widget, el bloc de notas y los tooltips no salen al compartir pantalla ni en grabaciones
+  o capturas. Por eso el widget ya no parpadea ni se pliega al tomar una captura.
+
+## [1.0001] — 2026-10-02
+
+Primera versión con la numeración nueva: `1.NNNN`, un número más por cada fase que se cierra.
 
 ### Cambiado
 

@@ -6,7 +6,7 @@
 ; Program Files no podría escribirlos.
 
 #define AppName "TakeMyNotes"
-#define AppVersion "0.8.0"
+#define AppVersion "1.0006"
 #define AppExe "TakeMyNotes.exe"
 
 [Setup]
@@ -25,6 +25,7 @@ Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
 UninstallDisplayIcon={app}\{#AppExe}
+SetupIconFile=ui\icon.ico
 UninstallDisplayName={#AppName}
 ; la app se cierra sola con --quit (ver [Code]); el Restart Manager no sabe preguntarle al widget
 ; si está grabando

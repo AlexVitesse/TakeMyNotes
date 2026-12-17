@@ -5,7 +5,9 @@ grabar ──► _mic.wav / _loop.wav ──► wav_chunks (10 min) ──► Wh
   (Recorder, en vivo a disco)        tramo_mudo? no se sube      (2 en paralelo)       │
                                                                                        ▼
  Minuta ◄── Api.minuta ◄── acta (summary) ◄── _summarize ◄── transcript + turns ◄── dialog_turns
- (a pedido)                  TÍTULO → name     (tramos si no cabe)
+ (a pedido)                  TÍTULO → name     (tramos si no cabe)    + segments, events
+     │                            │
+     └──────────► publish ◄───────┘   notas/<Empresa>/<Proyecto>/{sesiones,media,minutas}
 ```
 
 ## 1. Grabación — `Recorder`
@@ -40,7 +42,10 @@ Con **Identificar hablantes** activo, micro → «Yo» (o tu nombre) y loopback 
 paralelo; se salta el canal que quedó mudo. Si está apagado, se transcribe la mezcla sin
 etiquetas.
 
-**Eco** (`drop_echo`): con parlantes, el micro repite lo que dicen los demás. Se descarta la copia
+**Eco:** el AEC de WebRTC que limpiaba el micro antes de Whisper se quitó el 17/12. Medido con
+`tools/eco.py`, no bajaba el eco (48 % → 48 %; ver [plan-2026-12-17.md](plan-2026-12-17.md)).
+
+**Eco, en el texto** (`drop_echo`): con parlantes, el micro repite lo que dicen los demás. Se descarta la copia
 del micro comparando intervalos de tiempo y palabras. Si casi todo el micro era eco y no aporta
 nada propio, se queda solo el loopback, sin etiquetas, con un aviso.
 
@@ -63,6 +68,15 @@ el primero falla (cuota del día, key mala, caída).
   - en Groq, tope de salida `TRAMO_OUT` (2048) y `reasoning_effort="low"` para gpt-oss: Groq
     cuenta entrada **más** tope de salida contra los 8 000 tokens por minuto, y con 4096 cada tramo
     esperaba ~55 s al siguiente.
+  - si un tramo da **413** igual (los caracteres son solo una estimación de los tokens, y los
+    resúmenes de tramos llevan más tokens por carácter que lo hablado), ese tramo se parte en dos
+    y se sigue. Uno de menos de 2 000 caracteres no se parte más: el error sube.
+- **Acta provisoria:** si el acta salió del relevo (gpt-oss) y el preferido es Gemini, la sesión
+  guarda `acta_relevo: {modelo, n, t}`. El barrido de `auto_retry` la rehace **solo con Gemini**
+  a los 10 min, 30 min y 2 h (`REHACER`); si sale, `store_summary` pisa el acta y borra la marca.
+  No se rehace si el usuario tildó acciones (`done`) o hizo la minuta. La ventana muestra el aviso
+  «Acta provisoria, de …» mientras tenga la marca. `con_relevo` deja en `client.respondio` qué
+  modelo contestó, que es de donde sale la marca (`marca_relevo`).
 - El acta recibe la **fecha** (`cuando()`: `30/09/2026 10:15 (miércoles)`) para pasar «el
   viernes» a fecha absoluta.
 - Todas las llamadas van con `temperature` = 0.3 (`TEMP`): es extracción, no escritura creativa.
@@ -102,6 +116,42 @@ en **un solo request** que entra en Groq sin trocear y gasta una sola llamada di
 - Se guarda en `s["minuta"]` (errores en `s["min_error"]`) y se indexa en la búsqueda.
 - El prompt exige «No se definió» en vez de inventar, y «(inferido)» en lo deducido.
 
+## 5b. Publicar — `publish`, `import_library`
+
+Al terminar el acta (haya salido o no) la sesión se publica en `notas/<proyecto o _Bandeja>/`:
+
+- `sesiones/S###_<fecha>_<slug>.json`: la **fuente original**. Transcripción con sus segmentos
+  (`start`, `end`, `speaker`, `text`), notas y eventos, cada uno con el `segment_id` donde cayó.
+  Nada de lo que genera la IA. Lo que transcribió Whisper se escribe **una sola vez**; después
+  solo cambian la descripción, los tags, las notas, los eventos y el hablante de cada segmento.
+- `media/S###/captura-NNN.webp` + `capturas.json`. La captura se graba en PNG y pasa a WebP
+  calidad 90 al publicarse, después del OCR (un cuarto del tamaño; el OCR sobre WebP lee menos).
+  Las publicadas antes como `.png` se quedan así.
+- `minutas/S###_<fecha>_<slug>.md`, con la imagen debajo de cada captura citada.
+
+Se vuelve a publicar al renombrar, mover de proyecto, cambiar notas, hablantes o minuta. El
+código `S###` es el máximo de la carpeta más uno, calculado bajo el mutex de `_patch`. Mover de
+proyecto cambia el código; un proyecto que se queda sin archivos se borra.
+
+`import_library` corre al abrir la ventana. Cada fuente publicada cuyo `app_id` no tiene estado
+en `.app/` se recrea desde la fuente. Así funciona copiar `notas/` a otra máquina.
+
+## 5c. Documentos del proyecto — `Api.project_summary`, `Api.project_bugs`, `antecedentes`
+
+A pedido, con los botones de Info (1 request cada uno). `resumen/.estado.json` guarda qué
+sesiones ya entraron en cada documento, así cada pulsación manda solo las actas nuevas (de la
+más vieja en adelante, hasta lo que cabe en un request del modelo que toque; el resto queda para
+la próxima).
+
+- `resumen/proyecto.md`: el modelo recibe el documento anterior y las actas nuevas, y devuelve el
+  documento entero (`PROYECTO_SYS`).
+- `bugs/BUG-###.md`: recibe los bugs existentes y las actas nuevas con sus eventos; devuelve solo
+  lo nuevo (`=== NUEVO ===`) o lo que cambia (`=== BUG-003 ===`). El número lo pone el código
+  (`apply_bugs`).
+- Antecedentes: el acta cierra con `TEMAS: …` (`split_temas` lo guarda en `s["temas"]`). La
+  minuta busca esos temas en las sesiones anteriores del mismo proyecto (`related_index`) y el
+  código agrega «Antecedentes: S001 (01/08)» debajo de «Sesión:».
+
 ## 6. Chat — `ask_text`, `_ask`
 
 Si la transcripción cabe, una llamada. Si no, se pregunta tramo por tramo, se descartan los que
@@ -113,7 +163,7 @@ SQLite FTS5 en `notas/.search.db`, reindexado solo para los JSON cuyo `mtime` ca
 nombre, transcripción, notas, acta y minuta. Las sugerencias «por significado» piden sinónimos al
 modelo y buscan con OR.
 
-## Campos de la sesión (`notas/<id>.json`)
+## Campos de la sesión (`notas/.app/<id>.json`)
 
 | Campo | Qué es |
 |-------|--------|
@@ -123,6 +173,10 @@ modelo y buscan con OR.
 | `stage` | Progreso visible («Transcribiendo… 3/12»); vacío si no hay trabajo en curso |
 | `pid` | Proceso dueño del trabajo en curso (ver [concurrencia.md](concurrencia.md)) |
 | `transcript`, `turns` | Transcripción en texto plano y por turnos con tiempo |
+| `segments`, `asr` | Segmentos de Whisper (`id`, `start`, `end`, `speaker`, `text`) y con qué se transcribió |
+| `events` | Capturas: `id` (E001), `offset` (s grabados, sin pausas), `captured_at`, `file` (relativo a `notas/`) |
+| `temas` | Temas de la reunión que trae el acta (para los antecedentes) |
+| `project`, `tags`, `lib` | `Empresa/Proyecto` ('' = Bandeja), etiquetas, y dónde está publicada (`dir`, `code`, `base`) |
 | `notes` | Notas del usuario |
 | `summary`, `sum_error` | Acta y último error al resumir |
 | `done` | Índices de las acciones tildadas |

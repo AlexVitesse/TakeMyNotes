@@ -11,6 +11,7 @@ const el = s => els[s] || (els[s] = {
   classList: { cls: new Set(), add(c) { this.cls.add(c); }, remove(c) { this.cls.delete(c); },
                contains(c) { return this.cls.has(c); } },
   focus() {},
+  setAttribute(k,v) { this[k]=v; },
 });
 const shown = s => el(s).classList.cls.has('show');
 global.document = { querySelector: el, querySelectorAll: () => [], addEventListener() {},
@@ -31,16 +32,44 @@ global.pywebview = { api: {
   get_session: async id => ({ id, name: 'Vieja', turns: [], transcript: 'x', paths: {} }),
   is_dark: async () => true, notas_stamp: async () => 0, take_action: async () => '',
   search: async () => [], open_widget: async () => ({ ok: true, msg: 'Widget abierto ✓' }),
+  project_bugs: async p => { docArgs = p; return { ok: true, msg: '2 bug(s) nuevos o actualizados ✓' }; },
+  set_project: async (id, p, t) => { projArgs = [id, p, t]; return { ok: true, project: p, tags: [] }; },
   ask: () => new Promise(r => { answer = r; }),
 } };
-let answer, savedArgs;                            // resuelve la pregunta en vuelo del chat
+let answer, savedArgs, projArgs, docArgs;                            // resuelve la pregunta en vuelo del chat
 global.setInterval = () => {};
 
 const api = new Function('return (function(){' + js + `
   return {highlight, turnRows, turnsOf, activeTurn, mmss, rename, md, newNote, del,
-          confirmYes, closeConfirm, openSettings, setEdge, saveSettings, cancelSettings, getEdge:()=>edge, jsarg, delAudio, itemHtml, poll, showWidget,
+          confirmYes, closeConfirm, openSettings, settingsSection, ico, setEdge, saveSettings, cancelSettings, getEdge:()=>edge, jsarg, delAudio, itemHtml, poll, showWidget,
           resync, setQuery:q=>query=q, setCur:c=>cur=c, sess:s=>sessions=s, setMe:n=>myName=n,
-          setTab:t=>tab=t, getCur:()=>cur, noteMarks, groupOf, ask, renderPane};})()`)();
+          setTab:t=>tab=t, getCur:()=>cur, noteMarks, groupOf, ask, renderPane, renderList, fold,
+          saveProject, projDoc};})()`)();
+
+// 7: la lista agrupa Bandeja › Empresa › Proyecto; plegar oculta; buscando es plana
+api.sess([{ id: 'a', name: 'Suelta', date: '2026-10-01' },
+          { id: 'b', name: 'Melaza uno', project: 'ADM/Melaza-1' },
+          { id: 'c', name: 'Melaza dos', project: 'ADM/Melaza-1' },
+          { id: 'd', name: 'Interna', project: 'Interno/TakeMyNotes' }]);
+api.renderList();
+let L = els['#list'].innerHTML;
+assert.ok(/Bandeja <span class="n">1<\/span>/.test(L), 'Bandeja con contador');
+assert.ok(L.indexOf('ADM') < L.indexOf('Interno') && L.indexOf('Interno') < L.indexOf('Bandeja'),
+  'proyectos arriba, la Bandeja al final');
+assert.ok(L.includes(api.ico('right')+' ADM') && !L.includes('Melaza dos') && L.includes('>2</span>'),
+  'las empresas arrancan plegadas, con su contador');
+assert.ok(L.includes(api.ico('right')+' Interno') && L.includes('Suelta'), 'la Bandeja, abierta');
+api.fold('ADM');
+L = els['#list'].innerHTML;
+assert.ok(L.includes(api.ico('down')+' ADM') && L.includes('Melaza-1') && L.includes('Melaza dos')
+  && !L.includes('Interna'), 'desplegada solo la que se abrió');
+api.setQuery('melaza'); api.renderList();
+L = els['#list'].innerHTML;
+assert.ok(!L.includes('class="grp') && L.includes('· ADM/Melaza-1'), 'buscando: plana y con el proyecto');
+// 8: el hit dice en qué minuto, y el clic lleva ahí
+assert.ok(api.itemHtml({ id: 'x', snip: 'el presupuesto', at: 910 }).includes('min 15:10'));
+assert.ok(api.itemHtml({ id: 'x', snip: 'el presupuesto', at: 910 }).includes("select('x',910)"));
+api.setQuery('');
 
 // El token del buscador entra en un RegExp: no puede romperlo ni inyectar HTML
 api.setQuery('a+b');
@@ -115,6 +144,9 @@ assert.strictEqual(api.md('1. uno\n2. dos'), '<ol><li value="1">uno</li><li valu
 // la numeración sobrevive a una línea suelta en el medio (la "Discusión:" de la minuta)
 assert.ok(api.md('1. a\n   Discusión: x\n2. b').includes('<ol><li value="2">b</li></ol>'));
 assert.ok(api.md('usa `x` acá').includes('<code>x</code>'));
+// la minuta en markdown (formato de Dani): títulos con # y pendientes como casillas
+assert.strictEqual(api.md('# Minuta · X\n## Acuerdos y pendientes\n- [ ] mandar — Responsable: Eric\n- [x] hecho'),
+  '<h4>Minuta · X</h4><h4>Acuerdos y pendientes</h4><ul><li>☐ mandar — Responsable: Eric</li><li>☑ hecho</li></ul>');
 assert.ok(api.md('<img src=x>').includes('&lt;img'), 'no puede inyectar html');
 // El acta: título de sección en mayúsculas, y los saltos sueltos se ven (white-space:normal)
 assert.strictEqual(api.md('ACCIONES\n**Eric**\n- x'),
@@ -294,5 +326,42 @@ assert.strictEqual(els['#ta'].value.match(/— \d\d:\d\d —/g).length, 2);
   assert.strictEqual(api.getEdge(), 'left', 'cancelar deshace la posición elegida');
   api.setEdge('bottom'); await api.saveSettings();
   assert.strictEqual(savedArgs[7], 'bottom', 'save_settings recibe el borde (8.º argumento)');
+  // «Iniciar con Windows» y «¿grabo?»: los interruptores llegan a save_settings (9.º y 10.º)
+  api.openSettings(); await new Promise(r => setTimeout(r, 0));
+  els['#sw4'].onclick(); els['#sw3'].onclick(); els['#sw5'].onclick(); els['#sw6'].onclick(); await api.saveSettings();
+  assert.deepStrictEqual(savedArgs.slice(8), [true, false, true, true],
+                         'startup, ask_record, screen_read y debug');
+  assert.ok(els['#sw3'].className.includes('on') && !els['#sw4'].className.includes('on'));
+  // el selector de la pestaña Info manda Empresa/Proyecto y los tags
+  api.setCur({ id: 'b', project: '' });
+  el('#pco').value = ' ADM '; el('#ppr').value = 'Melaza-1'; el('#ptags').value = 'scada';
+  await api.saveProject();
+  assert.deepStrictEqual(projArgs, ['b', 'ADM/Melaza-1', 'scada']);
+  // F3: los botones del proyecto llaman al backend con el proyecto de la sesión abierta
+  api.setCur({ id: 'b', project: 'ADM/Melaza-1' });
+  await api.projDoc('project_bugs');
+  assert.strictEqual(docArgs, 'ADM/Melaza-1');
+  assert.match(els['#toast'].textContent, /bug/);
+  // 17/12, aspecto DevFlow sin pesar más: vidrio falso (sin desenfoque), nada bajado de la red
+  const css = fs.readFileSync(path.join(__dirname, 'ui', 'app.css'), 'utf8');
+  const html = fs.readFileSync(path.join(__dirname, 'ui', 'index.html'), 'utf8');
+  assert.ok(!/backdrop-filter\s*:/.test(css), 'sin backdrop-filter');
+  assert.ok(!/@import|https?:/.test(css), 'el CSS no baja nada');
+  assert.ok(Buffer.byteLength(css) < 25000, 'app.css < 25 KB');
+  assert.ok(!/<script[^>]+src=["']https?:/.test(html), 'sin scripts externos');
+  assert.ok(/:root,:root\[data-theme=dark\]/.test(css), 'oscuro es el tema base');
+  const staticHTML=html.split('<script>')[0];
+  for(const id of ['gear','pill','pendb','qx','favf']){
+    assert.match(staticHTML,new RegExp('<button id="'+id+'"[^>]*data-icon="[^"]+"[^>]*>'));
+  }
+  assert.match(js,/querySelectorAll\('\[data-icon\]'\)/, 'los botones estáticos usan ico al cargar');
+  for(const button of html.matchAll(/<button\b[^>]*>([\s\S]*?)<\/button>/g)){
+    assert.ok(!/[\u2699\u{1f399}\u2611\u2605\u2606\u22ef\u2715\u25b8\u25be\u29c9\u21bb\u{1f41e}\u{1f4c2}\u25b6]/u.test(button[1]), 'botones sin glifos de iconos');
+  }
+  for(const k of ['recording','appearance','ai','system']){
+    assert.ok(staticHTML.includes('id="settings-'+k+'"'), 'sección presente: '+k);
+    assert.ok(staticHTML.includes('aria-controls="settings-'+k+'"'), 'navegación enlazada');
+  }
+  assert.ok(api.itemHtml({id:'x',fav:true}).includes(api.ico('starFilled')), 'favorito relleno');
   console.log('check ui ok');
 })();

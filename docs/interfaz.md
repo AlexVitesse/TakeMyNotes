@@ -13,8 +13,9 @@ columna, con reloj, barritas y estado apilados. Detalle y por qué de cada decis
 - **Desplegado:** 400 × 54, plano del lado del borde, esquinas de 20 px del otro y orejas cóncavas
   donde toca el borde.
 - **Se abre** al acercar el mouse, o solo durante 2,5 s cuando hay algo nuevo (`_peek`).
-- **No se pliega** mientras `_busy()`: aviso, sin señal, mensaje, pausa, transcribiendo o bloc
-  abierto. Clic derecho lo deja fijo abierto.
+- **No se pliega** mientras `_busy()`: aviso, sin señal, mensaje, pausa o bloc abierto. Clic
+  derecho lo deja fijo abierto. Transcribiendo sí se pliega (desde el 23/10): se asoma al
+  empezar y al terminar.
 - **El asa** lo arrastra solo a lo largo de su borde. Tooltips y bloc de notas salen del lado de
   adentro de la pantalla.
 
@@ -70,7 +71,7 @@ moría al cerrar.
 | 4 | Media | Capturas de pantalla |
 | 5 | Notas | «+ Nueva nota» agrega `— hh:mm —`; se guarda sola |
 | 6 | Chat | Preguntas; el input se apaga mientras responde |
-| 7 | Info | Rutas en disco, ⤓ Exportar .md, escuchar o borrar el audio |
+| 7 | Info | Empresa / Proyecto y tags, rutas en disco, 📂 Abrir carpeta, escuchar o borrar el audio |
 
 ### Teclado
 

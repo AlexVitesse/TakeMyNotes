@@ -41,11 +41,26 @@ estorba y abre la ventana grande solo cuando la necesitas. Todo queda en tu disc
 
 ### 🎧 Captura
 - **Micro + audio del sistema** a la vez (WASAPI loopback, sin cables virtuales).
+- **Sigue al audio de Windows**: si conectas audífonos a mitad de la reunión, la grabación se pasa a ellos.
 - **Cortar tu micro** o **pausar** sin parar la grabación.
 - **Nivel de audio en vivo** por canal, y aviso si uno lleva un minuto sin señal.
-- **Capturas de pantalla** de todos los monitores, colgadas de la sesión.
+- **Capturas de pantalla** de todos los monitores, colgadas de la sesión. Se publican en WebP
+  (un cuarto del PNG); el OCR se hace antes, sobre el original.
+- **Invisible al compartir pantalla**: el widget no sale en Zoom, Meet, Teams, grabadores ni en Win+Shift+S; solo lo ves tú.
 - **Notas manuales en vivo** que la IA fusiona con la transcripción.
 - **Ctrl+Shift+R** graba y detiene desde cualquier app.
+- **Ctrl+Alt+P**, grabando, abre «Pregunta…»: contesta sobre los últimos 10 minutos de la
+  reunión y las actas anteriores del mismo proyecto. Transcribe solo el audio nuevo desde la
+  pregunta anterior (Whisper de Groq) y contesta con el chat de Groq. También desde la bandeja.
+- **¿Grabo?**: si hablas 20 s (o hablan los dos lados de una llamada) sin grabar, el notch te lo pregunta.
+- **Icono en la bandeja**: mostrar u ocultar el widget, grabar, abrir las sesiones y salir.
+- **Portable**: el primer arranque crea los accesos del Escritorio y de Inicio («Iniciar con Windows» en Configuración). **Para actualizarlo, pon el .exe nuevo en la misma carpeta**: las notas viven en el `notas/` de al lado.
+- **Lee la pantalla de la reunión** (opcional, apagado por defecto): detecta Zoom, Meet o Teams y
+  pregunta *¿Grabo?* apenas empieza, toma el nombre de la reunión como título y lee los nombres de
+  los participantes en pantalla para el acta.
+- **Quién habla** (con la lectura de pantalla, por ahora **solo Zoom**): el mosaico del que habla
+  tiene un borde verde; la app lo busca cada segundo y lee el nombre de ese mosaico. Al
+  transcribir, cada frase de «Los demás» lleva el nombre de quien hablaba.
 - **Aviso de inactividad**: 5 min sin voz → *¿seguir?*; 2 min más → detiene y transcribe.
 - **Grabar la siguiente** mientras la anterior se transcribe.
 
@@ -67,12 +82,17 @@ estorba y abre la ventana grande solo cuando la necesitas. Todo queda en tu disc
 <td width="50%" valign="top">
 
 ### ✦ Acta y chat
-- **Acta automática**: decidido, propuesto sin respuesta, descartado y por qué, ya entregado,
-  preguntas abiertas y hasta 10 acciones **con dueño** (o `sin dueño`, nunca inventado).
+- **Acta automática**, para leer en un minuto: título, EN RESUMEN, decidido, hasta 10 acciones
+  **con dueño** (o `SIN DUEÑO`, nunca inventado), bloqueos y preguntas hechas en voz alta, otros
+  puntos (propuesto, descartado y por qué, ya entregado) y quiénes estaban. Sin contraseñas.
 - **Acciones tildables** y vista **Pendientes** con las abiertas de todas las reuniones.
-- **Minuta** formal para enviar a los asistentes, a pedido.
-- **Copiar** acta o minuta, o **exportar** la sesión a `.md`.
-- **Groq** (`openai/gpt-oss-120b`) o **Gemini** (`gemini-3.7-flash`), uno de respaldo del otro.
+- **Minuta** en markdown (formato de Dani), a pedido: cita las capturas (`S001/E003`) y los
+  **antecedentes** («este tema ya se vio en S003, el 15/08»). Las fotos van en el **resumen del
+  proyecto**, debajo de lo que ilustran.
+- **Copiar** acta o minuta; la minuta se guarda sola en `notas/<proyecto>/minutas/`.
+- **Gemini** (`gemini-3.1-flash-lite`) resume; si se agota o está saturado pasa solo a
+  `gemini-3.5-flash-lite`, `gemini-4-hydrogen` y `gemini-3.8-flash`, y **Groq**
+  (`openai/gpt-oss-120b`) es el último respaldo. Al revés si eliges un modelo de Groq en ⚙.
 - **Chat** por sesión: "¿qué acordamos sobre X?".
 
 </td>
@@ -82,7 +102,14 @@ estorba y abre la ventana grande solo cuando la necesitas. Todo queda en tu disc
 - **Buscador de texto completo** (SQLite FTS5): prefijos, sin acentos, fragmento resaltado,
   salta al punto exacto de la transcripción.
 - **Sugerencias por significado**: buscas "engaño", aparece "fraude".
-- **Agrupada por fecha**, con aviso en las sesiones que quedaron sin acta.
+- **Organizada por Empresa › Proyecto**, con la Bandeja (sin clasificar) al final por fecha.
+  El proyecto se elige en la bandeja de Windows antes de grabar o en **Info** después.
+- **Bóveda de Obsidian**: `notas/` se abre tal cual; cada sesión se publica con su fuente
+  original, capturas y minuta. Copiar `notas/` a otra PC las trae.
+- **Documentos del proyecto** a pedido: `resumen/proyecto.md` (el conocimiento del proyecto) y
+  `bugs/BUG-###.md` (un archivo por problema, con su evidencia).
+- **Capturas que se pueden buscar** (con la lectura de pantalla): el texto que se veía entra al
+  buscador, y el resultado lleva al minuto de la captura.
 - **Nombre generado por la IA**, favoritos, renombrar, eliminar, atajos de teclado.
 - **Tema claro / oscuro / auto** y API keys **cifradas con DPAPI**.
 
@@ -203,7 +230,7 @@ se puede leer en cuanto está, sin esperar el resumen. Pestañas:
 | `Media` | Capturas de pantalla de la reunión |
 | `Notas` | **+ Nueva nota** con la hora; se guarda sola |
 | `Chat` | Preguntas sobre la sesión |
-| `Info` | Rutas en disco del JSON y del `.wav`, **⤓ Exportar .md**, **▶ Escuchar**, **Borrar audio** |
+| `Info` | **Empresa / Proyecto** y tags (mueve los archivos), rutas en disco, **📂 Abrir carpeta**, **▶ Escuchar**, **Borrar audio** |
 
 Barra superior de la ventana: **⚙** Configuración, **🎙**, que vuelve a mostrar el widget si lo
 cerraste (es el único sitio desde donde se graba; nunca hay dos widgets a la vez), y **☑
@@ -225,7 +252,11 @@ antes de grabar una reunión entera.
 
 - **La transcripción repite frases o todo sale como texto corrido** — grabaste con parlantes y el
   micro captó el audio de la PC. La app descarta ese eco; si el micro no aporta nada propio, entrega
-  texto sin etiquetas con un aviso. Usa auriculares.
+  texto sin etiquetas con un aviso. Usa auriculares. **Ojo con el micro del headset**: el
+  «Micrófono externo (Realtek)» de este equipo capta 83–100% de lo que suena en los audífonos
+  (medido el 08 y 09/10), y Windows lo vuelve a poner por defecto al conectarlo. Elige «Varios
+  micrófonos (Intel)» en Sonido de Windows o usa otros audífonos. El log dice el eco de cada
+  sesión: «eco en el micro N%, aporte propio N%».
 - **«No se pudo resumir»** con un 429 — agotaste la cuota del día (Groq: 200k tokens; Gemini: ~20
   resúmenes por modelo). Cambia el modelo en ⚙ o espera; el botón **▶ Generar resumen** reintenta.
 - **«model_not_found»** — Groq retiró el modelo. La app prueba sola un relevo; el arreglo definitivo
@@ -248,20 +279,47 @@ antes de grabar una reunión entera.
 |------------------|---------|-----------------------------------------------------------------|
 | `key_enc`        | —       | API key de Groq **cifrada con DPAPI**.                          |
 | `gemini_key_enc` | —       | API key de Gemini, cifrada igual. Si está, resume ella.         |
-| `chat_model`     | —       | Modelo del resumen. Vacío = el del proveedor activo.            |
+| `chat_model`     | —       | Modelo del resumen. Vacío = el del proveedor activo; uno de Groq hace resumir a Groq aunque haya Gemini. |
 | `keep_audio`     | `true`  | Conservar el `.wav` tras transcribir (~2 MB/min) para auditar.  |
 | `label_speakers` | `true`  | Etiquetar "Yo" vs "Los demás".                                  |
 | `theme`          | `auto`  | `auto` (sigue a Windows) · `light` · `dark`.                    |
 | `edge`           | `top`   | Borde del widget: `top` · `bottom` · `left` · `right`.          |
 | `name`           | —       | Tu nombre: etiqueta tus turnos y marca tus menciones.           |
+| `ask_record`     | `true`  | Preguntar *¿Grabo?* si hay voz y no se está grabando.           |
+| `screen_read`    | `false` | Leer la pantalla de la reunión (ver Privacidad).                |
+| `debug`          | `false` | Modo diagnóstico: el log anota cada paso y cuánto tardó.        |
+| `active_project` | —       | `Empresa/Proyecto` donde caen las sesiones nuevas ('' = Bandeja).|
 
 La key se cifra con **DPAPI** (`CryptProtectData`, vía `ctypes`): solo la puede descifrar **tu
 cuenta de Windows en esa máquina**. Copiar `settings.json` a otra PC no filtra la key. Un
 `settings.json` viejo con la key en claro se migra solo al primer arranque.
 
+**Logs** (`notas/.app/takemynotes-widget.log` y `-window.log`, o ⚙ → «Abrir logs»): cada error
+trae su traceback y debajo una línea **«Causa probable: …»** en palabras (dispositivo de audio
+desconectado, micrófono bloqueado por Privacidad, archivo abierto por otro proceso, disco lleno,
+cuota agotada, sin red…). Con el **modo diagnóstico** prendido se anota además cada paso con su
+tiempo: grabar y detener, capturas, cada trozo de Whisper, cada llamada al modelo, publicar, OCR, y
+lo que la ventana tarde más de 0,3 s (lista, búsqueda, abrir una sesión). Sirve para encontrar
+dónde se va el tiempo cuando algo se siente lento; después conviene apagarlo.
+
+Con la lectura de pantalla, el modo diagnóstico anota además lo que sirve para medir una app de
+reuniones nueva: `reunión en pantalla: '…'` (el nombre detectado), `participantes en pantalla`,
+`hablando: '…'` cada vez que cambia el borde, y una vez por grabación, al minuto, la **sonda de
+UIA** (`uia: …`): lo que la ventana de la reunión expone a un lector de pantalla durante ~30 s.
+Si pasa un minuto sin borde de «hablando» (alguien comparte pantalla), guarda la ventana de la
+reunión en `notas/.app/<sesión>_spkNN.png` y lo anota como `sin borde 60 s: …`. Son capturas de lo
+que comparten los demás: borrarlas a mano, con los canales, al apagar el modo diagnóstico.
+
 `chat_model` existe porque los catálogos cambian sin avisar —Groq retiró `llama-3.3-70b-versatile`
-de un día para otro— y porque **la cuota gratuita de Gemini es por modelo**: agotado
-`gemini-3.7-flash` se sigue con `gemini-3.5-flash` cambiando una palabra.
+de un día para otro— y porque **la cuota gratuita de Gemini es por modelo**. La app ya rota
+sola entre los modelos de `GEMINI_ALT`; el campo sirve para poner uno nuevo adelante. Si el nombre no empieza
+con `gemini` (p. ej. `openai/gpt-oss-120b`), resume Groq y Gemini queda de respaldo.
+
+**Por qué Gemini y no gpt-oss** (probado el 08 y 09/10 con reuniones reales): Groq gratis no deja
+pasar una reunión entera, así que gpt-oss la resume por tramos y pierde el hilo; aun con reglas
+explícitas copiaba contraseñas, inventaba preguntas y repetía lo mismo en dos secciones. Gemini la
+lee de una pasada y sigue las reglas. El costo: el plan gratis entrena con tus datos y da ~20 actas
+por día (con facturación activada no entrena).
 
 ## 🔒 Privacidad
 
@@ -274,6 +332,14 @@ de un día para otro— y porque **la cuota gratuita de Gemini es por modelo**: 
 - **El audio queda en `notas/`** por defecto (`keep_audio`), ~2 MB por minuto, y no se limpia solo.
   Si el proyecto vive en **OneDrive** u otra carpeta sincronizada, **cada reunión se sube a la
   nube**. Apaga `keep_audio` en ⚙ o borra el `.wav` desde **Info**.
+- **Leer la pantalla de la reunión** (`screen_read`, apagado por defecto) lee lo que muestran
+  otras apps: los títulos de las ventanas para detectar la reunión, y el **OCR de Windows**
+  (local, sin internet) sobre tus capturas y, cada 60 s mientras grabas, sobre la ventana de la
+  reunión para sacar los nombres. Para **quién habla**, mira la ventana cada segundo en memoria
+  (no la guarda) y le pasa OCR solo al mosaico marcado. Guarda solo texto: nombres y en qué
+  segundo cambió el que habla. Ese texto sí viaja al modelo con el acta y la minuta.
+- **Preguntas en vivo** (Ctrl+Alt+P): suben a Groq los últimos minutos del audio que se está
+  grabando (Whisper) y el texto al chat de Groq, igual que la transcripción final.
 - **Grabar sin consentimiento** no es legal en varias jurisdicciones. Avisa.
 
 ## 📂 Estructura
@@ -293,19 +359,34 @@ TakeMyNotes/
 ├── .env.example        # respaldo de API keys (opcional)
 ├── CHANGELOG.md        # qué cambió y por qué
 ├── settings.json       # (generado, ignorado por git) configuración y keys cifradas
-└── notas/              # (generado, ignorado por git) una sesión por archivo
-    ├── <id>.json       # nombre, fecha, transcript, turns, notes, summary, minuta, done, chat…
-    ├── <id>.wav        # audio mezclado (si keep_audio)
-    ├── <id>.md         # exportación (⤓ Exportar .md en Info)
-    ├── <id>_shotNN.png # capturas de pantalla
-    ├── _<id>_mic.wav   # canales crudos: viven mientras la sesión está pendiente o en
-    ├── _<id>_loop.wav  #   error, para poder reintentar; se borran al transcribir bien
-    ├── .search.db      # índice FTS5; se puede borrar, se reconstruye solo
-    └── *.log           # log rotativo por proceso, 1 MB × 3
+└── notas/              # (generado, ignorado por git) la bóveda: ábrela en Obsidian
+    ├── _Bandeja/       # sesiones sin proyecto (mismo árbol que un proyecto)
+    ├── <Empresa>/<Proyecto>/
+    │   ├── sesiones/S001_<fecha>_<slug>.json   # fuente original: transcripción con segmentos,
+    │   │                                       #   notas y eventos. Nada generado por IA
+    │   ├── media/S001/captura-001.webp         # capturas (WebP), y capturas.json
+    │   ├── minutas/S001_<fecha>_<slug>.md      # minuta, solo texto
+    │   ├── resumen/proyecto.md   # conocimiento del proyecto (botón en Info)
+    │   └── bugs/BUG-001.md       # un archivo por bug (botón en Info)
+    └── .app/           # estado interno de la app (Obsidian no lo muestra)
+        ├── <id>.json   # sesión de trabajo: transcript, turns, segments, events, summary, chat…
+        ├── <id>.wav    # audio mezclado (si keep_audio)
+        ├── <id>_shotNN.png # capturas antes de publicarse
+        ├── _<id>_mic.wav   # canales crudos: viven mientras la sesión está pendiente o en
+        ├── _<id>_loop.wav  #   error, para poder reintentar; se borran al transcribir bien
+        ├── .search.db  # índice FTS5; se puede borrar, se reconstruye solo
+        └── *.log       # log rotativo por proceso, 1 MB × 3
 ```
 
-`notas/` es **plana a propósito**: el id de la sesión (`AAAAMMDD_HHMMSS`) es la única clave y el
-nombre del archivo *es* la relación, así que no hay nada que sincronizar entre procesos.
+**`notas/` es la bóveda.** Cada sesión transcrita se **publica** a `notas/<Empresa>/<Proyecto>/`
+(o a `_Bandeja/`): el proyecto se elige en la bandeja de Windows antes de grabar («Proyecto
+activo») o después, en la pestaña Info. Renombrar o mover una sesión mueve sus archivos. Abre
+`notas/` como bóveda en Obsidian: `.app/` no aparece.
+
+**Pasar notas a otra máquina:** copia `notas/` entera (o la carpeta de un proyecto) a la
+`notas/` de la otra instalación. Al abrir la ventana, las sesiones aparecen solas, con su
+transcripción, capturas y minuta; el acta se vuelve a pedir con el botón. Las sesiones de antes
+de la 1.0003 se publican con Configuración → «Publicar todas las sesiones».
 
 ## 🧪 Checks
 
@@ -377,7 +458,7 @@ entre hilos → sin cuelgues):
   cabe entera y el acta sale de una sola pasada, que es la diferencia entre capturar o perder un
   descarte cuya razón se dijo veinte minutos después. `split_text()` corta por párrafo en trozos
   de `CHAT_CHARS`, se resume cada tramo y después los resúmenes. Cada tramo recibe tus notas y
-  quién es quién según los tramos anteriores, con tope de salida de 2048 y razonamiento `low`
+  quién es quién según los tramos anteriores, con tope de salida de 3072 y razonamiento `low`
   para no esperar al balde por minuto; el acta recibe la fecha, para escribir fechas absolutas, y
   trae el título en su primera línea (un request menos). `chat()` respeta `retry-after`
   en los 429. Los clientes se crean con `max_retries=0` **a propósito**: los reintentos del SDK
@@ -387,7 +468,10 @@ entre hilos → sin cuelgues):
 - **Qué le exige `SUM_SYS` al modelo**: `gpt-oss-120b` devolvía tareas en tabla, resúmenes de
   hasta el 95% del largo de la transcripción, y se **inventaba responsables**. El prompt pide
   párrafos y bullets de un nivel; una tarea **solo si alguien se comprometió**; `sin dueño` cuando
-  nadie se hizo cargo; y nada de expandir siglas. Al cambiar de modelo, revisar con una reunión real.
+  nadie se hizo cargo; y nada de expandir siglas. Desde el 09/10 además: cada línea tiene que poder
+  señalarse en la transcripción, cada cosa en una sola sección, preguntas solo si se hicieron y
+  nadie las contestó, nada de contraseñas, y QUIÉNES solo con personas. Al cambiar de modelo,
+  revisar con una reunión real.
 - **Progreso**: el campo `stage` de la sesión lo escribe quien trabaja y lo lee la ventana en su
   poll. Mismo canal que todo: un archivo.
 - **Inactividad**: el grabador guarda el último bloque cuyo **rms** supera `VOICE` (0.01) en
@@ -438,8 +522,13 @@ entre hilos → sin cuelgues):
 
 ### Limitaciones conocidas
 
-- **No distingue entre varios remotos**: solo separa "Yo" (tu micro) vs "Los demás" (audio del
-  sistema). La diarización por persona requiere `pyannote`, descartado por peso.
+- **Quién habla solo en Zoom**: sale del borde verde del mosaico. En Teams y Meet falta medir su
+  color (una captura con alguien hablando alcanza; va en `SPEAKING_RGB`). Sin borde visible
+  (pantalla compartida a pantalla completa, ventana minimizada o tapada) vuelve a «Los demás». En
+  reuniones de sala a sala el nombre es el de la sala. La diarización por audio requiere
+  `pyannote`, descartado por peso.
+- **Preguntas en vivo gastan cuota de Groq**: la primera sube hasta 10 min por canal (~1200 s de
+  audio de las 7200 por hora del plan gratis); las siguientes, solo lo nuevo.
 - **El filtro de eco compara texto, no audio**: si Whisper transcribe la misma frase distinta en
   cada canal, la copia sobrevive. Cuando descarta el canal del micro entero se pierde lo poco que
   hayas dicho (en la prueba: 59 de 7752 palabras). **Con auriculares no existe el problema.**
@@ -453,7 +542,7 @@ entre hilos → sin cuelgues):
 - **Los tildes de acciones son posiciones en el acta**: al rehacer el acta se pierden.
 - **Las notas con hora usan la hora del reloj**: si pausaste la grabación, las notas posteriores se
   corren lo que duró la pausa.
-- **Sin streaming** de texto. El atajo global (**Ctrl+Shift+R**) es fijo: si otra app lo tiene tomado, no hay atajo (queda en el log). Le gana al «recargar» de los navegadores.
+- **Sin streaming** de texto. Los atajos globales (**Ctrl+Shift+R** y **Ctrl+Alt+P**) son fijos: si otra app tiene uno tomado, ese no anda (queda en el log). Ctrl+Shift+R le gana al «recargar» de los navegadores.
 - La librería relee solo los JSON que cambiaron, pero Pendientes y la búsqueda sí los abren: bien para cientos de sesiones, no para miles.
 
 ### Decisiones

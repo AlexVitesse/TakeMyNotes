@@ -2,13 +2,14 @@
 - Sin argumentos: widget flotante NATIVO (Tkinter, transparente, ligero). Graba y transcribe.
 - --window: ventana grande estilo Apple (pywebview). Lee la carpeta notas/. Se abre a demanda.
 Los dos procesos se comunican por archivos en notas/ (nada de llamadas entre hilos)."""
-import os, re, sys, json, time, wave, base64, ctypes, socket, logging, sqlite3, threading, datetime, subprocess
+import os, re, sys, json, difflib, time, types, wave, base64, ctypes, socket, logging, sqlite3, threading, datetime, subprocess
 from bisect import bisect_left, bisect_right
 from concurrent.futures import ThreadPoolExecutor
 from ctypes import wintypes
 from contextlib import contextmanager
 from functools import lru_cache
 import numpy as np
+from itertools import zip_longest
 # groq se importa donde se usa: arrastra httpx, pydantic y anyio (~0,5-1 s y ~40 MB) y el widget,
 # que es el proceso que vive siempre, no lo necesita hasta que termina una reunión.
 
@@ -54,13 +55,19 @@ CHAT_OUT = 4096           # tope de salida. Sin pedirlo, Groq pone 3072 y el tex
 # Gemini, opcional y solo para resumir/chatear (la transcripción sigue en Groq, que es quien
 # tiene Whisper). Expone un endpoint con la misma forma que el de OpenAI, así que el SDK de Groq
 # le habla tal cual cambiándole la base_url: cero dependencias nuevas.
-TRAMO_OUT = 2048          # los tramos salen en 400-800 tokens: pedir 4096 era pagar 7,2k de TPM por
-                          # request y esperar ~55 s entre tramos. Con 2048 (y el "pensar" de
-                          # gpt-oss en low) son 5,2k y ~40 s. Solo Groq: Gemini no tiene TPM.
+TRAMO_OUT = 3072          # los tramos salen en 400-800 tokens: pedir 4096 era pagar 7,2k de TPM por
+                          # request y esperar ~55 s entre tramos. 2048 se quedaba corto en una
+                          # reunión densa (SPRINT 09/10: tramo cortado, se perdía su final);
+                          # 3072 son ~6,3k de TPM. Solo Groq: Gemini no tiene TPM.
 TEMP = 0.3                # esto es extracción: el 1.0 por defecto da actas distintas en cada
                           # corrida e inventa más
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
-GEMINI_CHAT = "gemini-3.7-flash"
+GEMINI_CHAT = "gemini-3.1-flash-lite"   # 17/12: Lite da ~500 por día (Flash, 20) y contesta en
+                          # 2-7 s; probado con dos reuniones reales, el acta sale tan buena como
+                          # la de Flash. Los Flash grandes daban 503 a cada rato (17 en 8 días).
+GEMINI_ALT = [GEMINI_CHAT, "gemini-3.5-flash-lite", "gemini-4-hydrogen", "gemini-3.8-flash"]
+                          # relevos de Gemini en orden, antes de caer a Groq: la cuota es por
+                          # modelo. Los dos grandes son gratis pero el 17/12 tardaban 1-3 min.
 GEMINI_CHARS = 400000     # ~100k tokens: la reunión entera en un request, sin trocear
 GEMINI_OUT = 32768        # los flash de Gemini razonan largo y el "pensar" sale de este mismo
                           # balde: con 8192 (el número que venía de Groq, donde lo limita el TPM)
@@ -72,9 +79,14 @@ AUTO_RETRIES = 5          # intentos automáticos por sesión: una key mala no r
 
 BASE = (os.path.dirname(sys.executable) if getattr(sys, "frozen", False)
         else os.path.dirname(os.path.abspath(__file__)))
-NOTAS = os.path.join(BASE, "notas")
+# notas/ es la bóveda (se abre en Obsidian): Empresa/Proyecto/… con lo publicado. Lo interno de
+# la app (JSON de trabajo, audio, capturas sin publicar, índice, logs) vive en notas/.app, que
+# Obsidian no muestra por empezar con punto. Las rutas de los eventos van relativas a LIB.
+LIB = os.path.join(BASE, "notas")
+NOTAS = os.path.join(LIB, ".app")
 SETTINGS_PATH = os.path.join(BASE, "settings.json")
 ACTION = os.path.join(BASE, ".action")     # el widget le pide algo a la ventana (abrir ⚙)
+SHOW_WIDGET = os.path.join(BASE, ".show-widget")   # y la ventana al widget: «mostrate»
 
 
 def res(rel):
@@ -83,6 +95,72 @@ def res(rel):
 
 
 log = logging.getLogger("tmn")
+
+
+# Códigos de Windows que llegan crudos («Error 0x88890004») desde soundcard/COM, en palabras.
+HRESULTS = {
+    0x88890004: "se desconectó o cambió el dispositivo de audio (audífonos, USB, Bluetooth)",
+    0x8889000A: "otra app tiene el dispositivo de audio en modo exclusivo",
+    0x88890008: "el dispositivo de audio no acepta el formato pedido",
+    0x80070005: "Windows negó el acceso: revisa Privacidad > Micrófono",
+    0x80070490: "no hay dispositivo de audio predeterminado (¿nada conectado?)",
+    0x800401F0: "COM sin inicializar en este hilo (falla interna, ver com_mta)",
+    0x100000001: "soundcard encontró COM ya inicializado al importarse (falla interna)",
+}
+
+
+def causa(e):
+    """La causa probable de una excepción, en palabras, o '' si no se sabe. La pone el log
+    debajo de cada traceback: «Error 0x88890004» solo se entiende sabiéndolo de memoria."""
+    if e is None:
+        return ""
+    m = re.search(r"0x([0-9a-fA-F]{8,9})", str(e))
+    if m and int(m.group(1), 16) in HRESULTS:
+        return HRESULTS[int(m.group(1), 16)]
+    win, no = getattr(e, "winerror", None), getattr(e, "errno", None)
+    if win in (32, 33) or (isinstance(e, PermissionError) and win == 5):
+        return "el archivo lo tiene abierto otro proceso (la otra ventana de la app, OneDrive o un antivirus)"
+    if win == 112 or no == 28:
+        return "disco lleno"
+    if isinstance(e, FileNotFoundError) and len(str(getattr(e, "filename", "") or "")) > 240:
+        return "ruta de más de 260 caracteres: nombre de carpeta demasiado largo"
+    if isinstance(e, (TimeoutError, ConnectionError, socket.gaierror)):
+        return "sin red o el servicio no contesta"
+    if getattr(e, "status_code", None) or e.__class__.__name__ in ("APIConnectionError",
+                                                                   "APITimeoutError"):
+        return humano(e)
+    return ""
+
+
+class _Formato(logging.Formatter):
+    """Como el de siempre, más una línea «Causa probable: …» debajo del traceback."""
+    def formatException(self, ei):
+        txt = super().formatException(ei)
+        c = causa(ei[1])
+        return f"{txt}\nCausa probable: {c}" if c else txt
+
+
+def apply_debug(st):
+    """Modo diagnóstico (Configuración): el log de la app pasa a DEBUG y anota cada paso con
+    cuánto tardó. Apagado, solo lo importante y los errores."""
+    log.setLevel(logging.DEBUG if st.get("debug") else logging.INFO)
+
+
+@contextmanager
+def timed(label, min_s=0.0):
+    """En modo diagnóstico, «label: 3.2 s» al terminar (o «falló a los …»). min_s: solo si tardó
+    más que eso, para lo que corre a cada rato (la lista de la ventana cada 2,5 s)."""
+    if not log.isEnabledFor(logging.DEBUG):
+        yield
+        return
+    t = time.time()
+    try:
+        yield
+    except BaseException:
+        log.debug("%s: falló a los %.1f s", label, time.time() - t)
+        raise
+    if time.time() - t >= min_s:
+        log.debug("%s: %.1f s", label, time.time() - t)
 
 
 def setup_log(who):
@@ -94,8 +172,9 @@ def setup_log(who):
     os.makedirs(NOTAS, exist_ok=True)
     h = RotatingFileHandler(os.path.join(NOTAS, f"takemynotes-{who}.log"), maxBytes=1_000_000,
                             backupCount=3, encoding="utf-8")
-    h.setFormatter(logging.Formatter("%(asctime)s pid%(process)d %(levelname)s %(message)s"))
+    h.setFormatter(_Formato("%(asctime)s pid%(process)d %(levelname)s %(message)s"))
     logging.basicConfig(level=logging.INFO, handlers=[h])
+    apply_debug(load_settings())
 
 
 # ---------- audio ----------
@@ -194,22 +273,54 @@ def chan_path(sid, which):
     return os.path.join(NOTAS, f"_{sid}_{which}.wav")
 
 
-def shots(sid):
-    """Capturas de pantalla de una sesión, en orden. El índice va en el nombre del archivo: no
-    hay nada que guardar en el JSON ni que sincronizar entre los dos procesos."""
-    if not os.path.isdir(NOTAS):
-        return []
-    pre = f"{sid}_shot"
-    return sorted(os.path.join(NOTAS, f) for f in os.listdir(NOTAS)
-                  if f.startswith(pre) and f.endswith(".png"))
+CANALES = ("mic", "loop", "micaec")   # micaec: el micro del AEC, quitado el 17/12 (no bajaba el
+                                      # eco: 48 % -> 48 %). Queda para limpiar sesiones viejas
 
 
-def grab_png(path):
-    """Captura de todo el escritorio a PNG. all_screens: con dos monitores el default agarra
-    solo el primario. El contexto de DPI se pone y se saca en este mismo hilo porque el proceso
-    del widget a propósito NO es DPI-aware (ver set_dpi_aware): sin esto Windows le miente el
-    tamaño de la pantalla y la captura sale escalada y borrosa."""
-    from PIL import ImageGrab
+APP_FILE = re.compile(r"(\d{8}_\d{6}(_shot\d+\.png|\.json|\.json\.bak|\.wav|\.md)|_.+\.wav|\.search\.db"
+                      r"|takemynotes-\w+\.log(\.\d+)?)$")
+
+
+def migrate_app_dir():
+    """Hasta la 1.0002 todo vivía suelto en notas/: lo pasa a notas/.app. Las capturas viejas
+    quedan como eventos sin offset (no se sabe en qué minuto se tomaron) y con la hora del
+    archivo. Idempotente: sin nada en la raíz no hace nada. Bajo el mutex de _patch para que el
+    widget y la ventana no la corran a la vez. Un log abierto por el otro proceso no se puede
+    mover: queda, y lo mueve la próxima."""
+    if not os.path.isdir(LIB):
+        return
+    with _patch_lock():
+        os.makedirs(NOTAS, exist_ok=True)
+        for f in os.listdir(LIB):
+            if APP_FILE.match(f) and os.path.isfile(os.path.join(LIB, f)):
+                try:
+                    _replace(os.path.join(LIB, f), os.path.join(NOTAS, f))
+                except OSError:
+                    pass
+        for s in iter_sessions():
+            if "events" in s:
+                continue
+            s["events"] = [
+                {"id": f"E{i:03d}", "type": "capture", "offset": None,
+                 "captured_at": datetime.datetime.fromtimestamp(os.path.getmtime(p)).astimezone()
+                                .isoformat(timespec="seconds"),
+                 "during_session": True, "file": ".app/" + os.path.basename(p)}
+                for i, p in enumerate(sorted(
+                    os.path.join(NOTAS, f) for f in os.listdir(NOTAS)
+                    if f.startswith(s["id"] + "_shot") and f.endswith(".png")), 1)]
+            store_session(s)
+
+
+def grab_png(path, hwnd=None):
+    """Captura de todo el escritorio a PNG (o solo de la ventana `hwnd`)."""
+    grab_image(hwnd).save(path)
+
+
+@contextmanager
+def dpi_aware():
+    """El contexto de DPI se pone y se saca en este mismo hilo porque el proceso del widget a
+    propósito NO es DPI-aware (ver set_dpi_aware): sin esto Windows le miente el tamaño de la
+    pantalla, y la captura sale escalada y borrosa, o los puntos de la pantalla corridos."""
     u, old = ctypes.windll.user32, None
     try:
         u.SetThreadDpiAwarenessContext.restype = ctypes.c_void_p
@@ -218,10 +329,445 @@ def grab_png(path):
     except Exception:            # Windows < 1703: sale a la resolución virtualizada y listo
         log.warning("captura sin DPI awareness", exc_info=True)
     try:
-        ImageGrab.grab(all_screens=True).save(path)
+        yield
     finally:
         if old:
             u.SetThreadDpiAwarenessContext(old)
+
+
+def covered(hwnd, rect):
+    """¿Otra app tapa el centro de `rect` (x, y, w, h, en píxeles de la ventana `hwnd`)? Se compara
+    el proceso y no la ventana: Zoom pinta en ventanas hijas y paneles propios, que no tapan."""
+    u = ctypes.windll.user32
+    u.WindowFromPoint.argtypes, u.WindowFromPoint.restype = [wintypes.POINT], wintypes.HWND
+    with dpi_aware():
+        r = wintypes.RECT()
+        u.GetWindowRect(hwnd, ctypes.byref(r))
+        x, y, w, h = rect
+        top = u.WindowFromPoint(wintypes.POINT(r.left + x + w // 2, r.top + y + h // 2))
+    pids = []
+    for h_ in (hwnd, top):
+        pid = wintypes.DWORD()
+        u.GetWindowThreadProcessId(h_, ctypes.byref(pid))
+        pids.append(pid.value)
+    return pids[0] != pids[1]
+
+
+def print_window(hwnd):
+    """La ventana `hwnd` pintada por ella misma (PrintWindow con PW_RENDERFULLCONTENT): sale
+    aunque otra la tape. Probado con Zoom el 23/10, tapado por el navegador: entera en 0,1 s.
+    -> Image (con info["pw"]) o None si no se pudo o salió negra (lo que dibuja con la GPU)."""
+    from PIL import Image
+    u, g = ctypes.windll.user32, ctypes.windll.gdi32
+    vp = ctypes.c_void_p
+    for f, a in ((u.GetWindowDC, [wintypes.HWND]), (g.CreateCompatibleDC, [vp]),
+                 (g.CreateCompatibleBitmap, [vp, ctypes.c_int, ctypes.c_int]),
+                 (g.SelectObject, [vp, vp])):
+        f.argtypes, f.restype = a, vp
+    u.PrintWindow.argtypes = [wintypes.HWND, vp, ctypes.c_uint]
+    u.ReleaseDC.argtypes = [wintypes.HWND, vp]
+    g.GetBitmapBits.argtypes = [vp, ctypes.c_long, vp]
+    g.DeleteObject.argtypes = g.DeleteDC.argtypes = [vp]
+    with dpi_aware():
+        r = wintypes.RECT()
+        u.GetWindowRect(hwnd, ctypes.byref(r))
+        w, h = r.right - r.left, r.bottom - r.top
+        if r.left <= -30000 or w <= 0 or h <= 0:          # minimizada
+            return None
+        wdc = u.GetWindowDC(hwnd)
+        dc, bm = g.CreateCompatibleDC(wdc), g.CreateCompatibleBitmap(wdc, w, h)
+        try:
+            g.SelectObject(dc, bm)
+            ok = u.PrintWindow(hwnd, dc, 2)               # 2 = PW_RENDERFULLCONTENT
+            buf = ctypes.create_string_buffer(w * h * 4)
+            g.GetBitmapBits(bm, len(buf), buf)
+        finally:
+            g.DeleteObject(bm); g.DeleteDC(dc); u.ReleaseDC(hwnd, wdc)
+    if not ok:
+        return None
+    im = Image.frombuffer("RGB", (w, h), buf.raw, "raw", "BGRX", 0, 1)
+    if max(b[1] for b in im.getextrema()) < 10:
+        return None
+    im.info["pw"] = True
+    return im
+
+
+def grab_image(hwnd=None):
+    """Captura de todo el escritorio (o solo de la ventana `hwnd`), en memoria. all_screens: con dos
+    monitores el default agarra solo el primario. La ventana sale con print_window, aunque esté
+    tapada; si no se pudo, recortada del escritorio (y entonces lo que la tape sale encima)."""
+    from PIL import ImageGrab
+    u = ctypes.windll.user32
+    im = hwnd and print_window(hwnd)
+    if im:
+        return im
+    with dpi_aware():
+        im = ImageGrab.grab(all_screens=True)
+        if hwnd:
+            r = wintypes.RECT()
+            u.GetWindowRect(hwnd, ctypes.byref(r))
+            if r.left <= -30000 or r.right <= r.left:      # minimizada: no hay nada que ver
+                raise ValueError("ventana minimizada")
+            vx, vy = u.GetSystemMetrics(76), u.GetSystemMetrics(77)   # origen del escritorio
+            im = im.crop((r.left - vx, r.top - vy, r.right - vx, r.bottom - vy))
+        return im
+
+
+# ---------- lectura de pantalla (fase 4; opcional, «Leer la pantalla de la reunión») ----------
+# Títulos de las ventanas de reunión. Zoom y Meet medidos; Teams es la mejor apuesta hasta la
+# sonda de UIA (uia_probe) en una reunión real de Teams.
+# ponytail: por título. Una app que cambie su título deja de detectarse; agregar su patrón acá.
+MEETING_TITLES = (
+    re.compile(r"^(?:Zoom Meeting|Reunión de Zoom)(?: - (?P<n>.+))?$"),
+    re.compile(r"^Meet - (?P<n>.+?)(?: - [^-]+)?$"),          # pestaña de Meet en el navegador
+    re.compile(r"^(?P<n>.+?) \| (?:Reunión|Meeting|Llamada|Call)\b.*Microsoft Teams"),
+)
+
+
+def meeting_name(title):
+    """Título de una ventana -> nombre de la reunión ('' si no lo dice), o None si no es una.
+    Las salas de Zoom de la oficina llevan una letra para ordenarlas («m) OFICINA FAS»): fuera."""
+    for rx in MEETING_TITLES:
+        m = rx.match(title or "")
+        if m:
+            return clean_name(re.sub(r"^[a-z]\)\s+", "", m.group("n") or ""))
+    return None
+
+
+# La antesala de Teams y el código de Meet no son el nombre de la reunión: mientras se graba,
+# cualquier otro nombre les gana (ver _screen_tick)
+LOBBY_NAMES = {"unión a la reunión", "unirse a la reunión", "join meeting", "lobby",
+               "sala de espera"}
+
+
+def generic_meeting(n):
+    return not n or n.lower() in LOBBY_NAMES or bool(re.fullmatch(r"[a-z]{3}-[a-z]{4}-[a-z]{3}", n))
+
+
+def window_titles():
+    """[(hwnd, título)] de las ventanas visibles. Solo títulos: no hace falta UIA para esto."""
+    u, out = ctypes.windll.user32, []
+
+    def cb(hwnd, _):
+        n = u.GetWindowTextLengthW(hwnd)
+        if n and u.IsWindowVisible(hwnd):
+            b = ctypes.create_unicode_buffer(n + 1)
+            u.GetWindowTextW(hwnd, b, n + 1)
+            out.append((hwnd, b.value))
+        return True
+    u.EnumWindows(ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM)(cb), 0)
+    return out
+
+
+def meeting_now():
+    """(hwnd, nombre) de la reunión abierta (Zoom, Meet, Teams), o None."""
+    for hwnd, t in window_titles():
+        n = meeting_name(t)
+        if n is not None:
+            return hwnd, n
+    return None
+
+
+# Windows PowerShell 5.1 y no pwsh 7: el 7 no carga los tipos WinRT. Medido: ~2 s por imagen,
+# casi todo el arranque de PowerShell.
+# ponytail: un proceso por imagen. Si molesta, pasar a los paquetes winrt-Windows.Media.Ocr.
+OCR_PS = r"""
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+Add-Type -AssemblyName System.Runtime.WindowsRuntime
+$null = [Windows.Storage.StorageFile, Windows.Storage, ContentType = WindowsRuntime]
+$null = [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType = WindowsRuntime]
+$null = [Windows.Graphics.Imaging.BitmapDecoder, Windows.Graphics, ContentType = WindowsRuntime]
+$null = [Windows.Globalization.Language, Windows.Globalization, ContentType = WindowsRuntime]
+$asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+    $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and
+    $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]
+function Await($op, $type) { $t = $asTask.MakeGenericMethod($type).Invoke($null, @($op)); $t.Wait(); $t.Result }
+$file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync($path)) ([Windows.Storage.StorageFile])
+$stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
+$dec = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
+$bmp = Await ($dec.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+$eng = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage([Windows.Globalization.Language]::new('es-MX'))
+if (-not $eng) { $eng = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages() }
+$res = Await ($eng.RecognizeAsync($bmp)) ([Windows.Media.Ocr.OcrResult])
+$stream.Dispose()
+$res.Lines | ForEach-Object { $_.Text }
+"""
+
+
+def run_ps(script, what, timeout=60):
+    """Windows PowerShell 5.1 con `script`, sin ventana -> [líneas de la salida]; [] si falló
+    (el porqué queda en el log como «what: …»)."""
+    try:
+        with timed(what):
+            r = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand",
+                                base64.b64encode(script.encode("utf-16-le")).decode()],
+                               capture_output=True, timeout=timeout, creationflags=0x08000000)
+    except (OSError, subprocess.TimeoutExpired):
+        log.warning("%s", what, exc_info=True)
+        return []
+    if r.returncode:
+        log.warning("%s: %s", what, r.stderr.decode("utf-8", "replace")[-300:])
+        return []
+    return [x.rstrip() for x in r.stdout.decode("utf-8", "replace").splitlines() if x.strip()]
+
+
+def to_webp(src, dst):
+    """La captura publicada en WebP calidad 90: un cuarto del PNG (61 capturas reales: 28 MB ->
+    7 MB) y a la vista igual. Con pérdida: el OCR de un WebP lee 10-30% menos palabras, por eso
+    se convierte al publicar, cuando ocr_events ya leyó el PNG original. Borra el PNG.
+    -> True si quedó convertida."""
+    from PIL import Image
+    try:
+        with Image.open(src) as im:
+            im.convert("RGB").save(dst + ".tmp", "WEBP", quality=90, method=4)
+        os.replace(dst + ".tmp", dst)
+        os.remove(src)
+        return True
+    except Exception:
+        log.warning("no se pudo pasar %s a WebP", src, exc_info=True)
+        try:
+            os.remove(dst + ".tmp")
+        except OSError:
+            pass
+        return False
+
+
+def ocr_png(path):
+    """Las líneas de texto de una imagen con el OCR de Windows (Windows.Media.Ocr, es-MX). Local,
+    sin cuota. -> [líneas]; [] si no se pudo."""
+    script = f"$path = '{os.path.abspath(path).replace(chr(39), chr(39) * 2)}'\n" + OCR_PS
+    return [x.strip() for x in run_ps(script, f"OCR de {os.path.basename(path)}")]
+
+
+# 5.0 (docs/plan-2026-10-21.md): lo que era tools/poc_pantalla.ps1, contra UNA ventana. Muestras
+# cada 0,5 s del árbol de UI Automation; lo que cambia entre una y otra es el candidato a «quién
+# habla». Solo nombres y tipos de controles, lo mismo que lee un lector de pantalla.
+UIA_PS = r"""
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+$TS = [System.Windows.Automation.TreeScope]
+$TODO = [System.Windows.Automation.Condition]::TrueCondition
+$w = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]$hwnd)
+"=== $($w.Current.Name) [$($w.Current.ClassName)]"
+$prev = @{}
+$reloj = [Diagnostics.Stopwatch]::StartNew()
+for ($i = 1; $i -le $muestras -and $reloj.Elapsed.TotalSeconds -lt $tope; $i++) {
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $now = @{}
+    foreach ($e in $w.FindAll($TS::Descendants, $TODO)) {
+        $c = $e.Current
+        if ($c.Name) { $now["$($c.ControlType.ProgrammaticName) | $($c.Name) | $($c.ItemStatus) | $($c.HelpText)"] = 1 }
+    }
+    "-- muestra ${i}: $($now.Count) con nombre, $($sw.ElapsedMilliseconds) ms"
+    if ($i -eq 1) { $now.Keys | Sort-Object | Select-Object -First 300 | ForEach-Object { "   $_" } }
+    else {
+        $now.Keys | Where-Object { -not $prev.ContainsKey($_) } | ForEach-Object { " + $_" }
+        $prev.Keys | Where-Object { -not $now.ContainsKey($_) } | ForEach-Object { " - $_" }
+    }
+    $prev = $now
+    Start-Sleep -Milliseconds 500
+}
+"""
+UIA_MAX_LINES = 3000      # un chat que se mueve puede dar miles de cambios: el log no es para eso
+
+
+def uia_probe(hwnd, muestras=60, tope=30):
+    """5.0: la sonda de UIA sobre la ventana de la reunión, al log («uia: …»). Solo en modo
+    diagnóstico (ver _screen_tick). Devuelve las líneas, para el selftest."""
+    out = run_ps(f"$hwnd = {int(hwnd)}; $muestras = {muestras}; $tope = {tope}\n" + UIA_PS,
+                 "sonda UIA", timeout=tope + 60)[:UIA_MAX_LINES]
+    for x in out:
+        log.debug("uia: %s", x)
+    return out
+
+
+# Palabras de la interfaz de Zoom/Meet/Teams que el OCR lee junto a los nombres
+UI_WORDS = set("""mute unmute share screen participants chat reactions record recording more leave
+end view gallery speaker video audio security apps whiteboards notes zoom workplace meeting host
+co-host guest me you raise hand join breakout rooms captions settings present presenting stop
+silenciar activar compartir pantalla participantes reacciones grabar grabando más salir finalizar
+vista galería orador seguridad aplicaciones notas reunión anfitrión invitado yo tú levantar mano
+unirse salas subtítulos configuración presentar presentando detener cámara micrófono""".split())
+
+
+def names_in(lines):
+    """Líneas de OCR de una reunión -> las que parecen nombres de persona: 2 a 4 palabras con
+    mayúscula inicial y el resto en minúscula («YouTube» o «INSTRUCCIONES», de una pantalla
+    compartida, no), solo letras, sin palabras de la interfaz. «Eric's screen» y «(Host)» se limpian.
+    # ponytail: heurística. Un nombre de una sola palabra («Jesús») o en minúsculas no entra;
+    # un título de pestaña con pinta de nombre sí. Por eso el acta los recibe como pista."""
+    out = []
+    for x in lines:
+        x = re.sub(r"[’']s\s+scre.*$|\(.*?\)", "", x).strip(" -·|")
+        ws = x.split()
+        if (2 <= len(ws) <= 4 and all(w[0].isupper() and w[1:].replace("-", "").islower()
+                                      and w.replace("-", "").isalpha() for w in ws)
+                and not {w.lower() for w in ws} & UI_WORDS):
+            out.append(" ".join(ws))
+    return out
+
+
+# 5.3: el borde con que la app de reunión marca al que habla. Zoom medido el 21/10: verde puro,
+# en 28 de 61 capturas reales, todas con el nombre bien.
+# ponytail: por color. Teams y Meet sin medir: una captura con alguien hablando alcanza para
+# agregar el suyo. Si una app cambia de tema, agregar el color nuevo.
+SPEAKING_RGB = [(0, 255, 145)]            # Zoom
+SPEAKING_TOL = 60                         # suma de las diferencias por canal
+TILE_MIN = (60, 40)                       # un mosaico más chico que esto no es un mosaico
+
+
+def _longest_run(row):
+    """(inicio, largo) de la racha de True más larga de una fila."""
+    d = np.diff(np.concatenate(([0], row.astype(np.int8), [0])))
+    s, e = np.nonzero(d == 1)[0], np.nonzero(d == -1)[0]
+    if not len(s):
+        return 0, 0
+    i = (e - s).argmax()
+    return int(s[i]), int(e[i] - s[i])
+
+
+def speaking_rect(a):
+    """El mosaico con el borde de «hablando» en la imagen `a` (array RGB) -> (x, y, w, h) o None.
+    Busca dos líneas horizontales largas del color, una arriba de la otra y del mismo ancho, con
+    los costados también del color: así el escudo verde de seguridad de Zoom no cuenta."""
+    for color in SPEAKING_RGB:
+        m = np.abs(a.astype(np.int16) - color).sum(2) < SPEAKING_TOL
+        rows = [(int(y), *_longest_run(m[y])) for y in np.nonzero(m.sum(1) >= TILE_MIN[0])[0]]
+        rows = [r for r in rows if r[2] >= TILE_MIN[0]]
+        for i, (y0, x0, n0) in enumerate(rows):
+            for y1, x1, n1 in reversed(rows[i + 1:]):
+                if (y1 - y0 >= TILE_MIN[1] and abs(x1 - x0) <= 4 and abs(n1 - n0) <= 8
+                        and m[y0:y1, x0:x0 + 5].any(1).mean() > .8
+                        and m[y0:y1, x0 + n0 - 5:x0 + n0].any(1).mean() > .8
+                        and m[y0 + 6:y1 - 6, x0 + 6:x0 + n0 - 6].mean() < .5):   # borde, no bloque
+                    return x0, y0, n0, y1 - y0 + 1
+    return None
+
+
+def tile_name(im, rect):
+    """El nombre escrito en el mosaico: OCR del tercio de abajo, ampliado al doble (entero, el
+    OCR de la pantalla completa se saltaba nombres). -> '' si no se pudo leer."""
+    x, y, w, h = rect
+    crop = im.crop((x, y + h * 2 // 3, x + w, y + h))
+    p = os.path.join(NOTAS, f"_tile_{os.getpid()}.png")
+    try:
+        crop.resize((crop.width * 2, crop.height * 2)).save(p)
+        lines = ocr_png(p)
+    finally:
+        try:
+            os.remove(p)
+        except OSError:
+            pass
+    return clean_tile_name(lines)
+
+
+def clean_tile_name(lines):
+    """Líneas de OCR de la etiqueta de un mosaico -> el nombre. El icono de micrófono cortado
+    se lee como «%»; «Felipe's screen» es la pantalla compartida, no el mosaico."""
+    out = []
+    for x in lines:
+        x = re.sub(r"^\W+|[’']s\s+scre.*$|\(.*?\)", "", x).strip()
+        if 2 <= len(x) <= 40 and sum(c.isalpha() for c in x) >= 2:
+            out.append(x)
+    return max(out, key=lambda x: sum(c.isalpha() for c in x), default="")
+
+
+def name_speakers(segs, speakers, me, participants=None):
+    """5.4: cada segmento de «Los demás» toma el nombre que más se solapa con él en la línea de
+    tiempo `speakers` [(offset, nombre)], si cubre al menos el 30% del segmento. Quien graba no:
+    su voz no sale por la PC, y si su mosaico se marcó es un retraso del borde.
+    17/12: si en pantalla hay UNA persona además de quien graba, «Los demás» es ella. Zoom en
+    vista de orador no pinta el borde (20261217_134025, Eric y Angel) y la reunión entera
+    quedaba como «Los demás». -> segmentos"""
+    yo = _fold(me).split()[:1]
+    otros = [n for n in participants or [] if n and _fold(n).split()[:1] != yo]
+    # ponytail: participants es lo que el OCR vio en pantalla; si se le escapa un tercero con la
+    # cámara apagada, su voz queda con el nombre del otro. Contrastar con el «Participants N».
+    solo = otros[0] if len(otros) == 1 else ""
+    pts = sorted((float(t), n) for t, n in speakers or [])
+    if not pts and not solo:
+        return segs
+    spans = [(t, pts[i + 1][0] if i + 1 < len(pts) else float("inf"), n)
+             for i, (t, n) in enumerate(pts) if n]
+    # ponytail: por nombre de pila. Otro «Eric» en la reunión queda como «Los demás»; comparar
+    # el nombre completo cuando el OCR del mosaico lo traiga entero y estable.
+    out = []
+    for t, lbl, x, *e in segs:
+        if lbl == THEM_LABEL:
+            fin = max(e[0] if e else t, t + 0.1)
+            tot = {}
+            for a, b, n in spans:
+                o = min(fin, b) - max(t, a)
+                if o > 0:
+                    tot[n] = tot.get(n, 0) + o
+            n = max(tot, key=tot.get, default="")
+            if n and tot[n] >= 0.3 * (fin - t) and _fold(n).split()[:1] != yo:
+                lbl = n
+            elif solo:
+                lbl = solo
+        out.append((t, lbl, x, *e))
+    return out
+
+
+def ocr_events(sid):
+    """F4.2: el texto de cada captura de la sesión, en su evento ("ocr"). Corre al terminar de
+    transcribir, en el mismo hilo de fondo: ni traba el widget ni compite con la captura. Solo
+    con «Leer la pantalla de la reunión». -> cuántas leyó."""
+    s = load_session(sid)
+    texts = {e["id"]: " ".join(ocr_png(lib_path(e["file"])))
+             for e in s.get("events") or []
+             if e.get("type") == "capture" and e.get("file") and "ocr" not in e
+             and os.path.exists(lib_path(e["file"]))}
+    if texts:
+        def fn(s):
+            for e in s.get("events") or []:
+                if e["id"] in texts:
+                    e["ocr"] = texts[e["id"]][:4000]
+        _patch(sid, fn)
+    return len(texts)
+
+
+CHECK_BLOCKS = 16         # cada cuántos bloques (~128 ms c/u, ~2 s) se mira si cambió el default
+
+
+# soundcard, mientras espera audio, duerme un cuarto del período mínimo del dispositivo (~0,75 ms)
+# y en cada vuelta pide ese período por COM: unas mil vueltas por segundo y por canal, el 15 % de
+# un núcleo solo por tener los dos canales abiertos (medido el 17/12 con py-spy y tools/medir.py).
+# Con 20 ms como mínimo: 2-6 %, sin muestras perdidas ni discontinuidades (el búfer es de 128 ms).
+# Se le cambia el `time` a su módulo, no el de todos.
+_SC_TIME = types.SimpleNamespace(**{k: getattr(time, k) for k in dir(time) if not k.startswith("_")})
+_SC_TIME.sleep = lambda s: time.sleep(max(s, 0.02))
+
+
+@contextmanager
+def com_mta():
+    """soundcard inicializa COM solo en el hilo que lo importa: otro hilo que lo use tiene que
+    hacerlo él, o falla con 0x800401f0 apenas muere el hilo del import (la 2.ª grabación).
+    El import va antes: si encuentra COM ya inicializado (S_FALSE) lo toma como error."""
+    import soundcard.mediafoundation as mf
+    mf.time = _SC_TIME
+    ole = ctypes.windll.ole32
+    hr = ole.CoInitializeEx(None, 0)          # COINIT_MULTITHREADED
+    try:
+        yield
+    finally:
+        if hr >= 0:
+            ole.CoUninitialize()
+
+
+def default_device(is_mic):
+    """El micrófono por defecto, o el loopback del parlante por defecto. Por id y no por nombre:
+    dos dispositivos pueden llamarse igual."""
+    import soundcard as sc
+    if is_mic:
+        return sc.default_microphone()
+    return sc.get_microphone(id=sc.default_speaker().id, include_loopback=True)
+
+
+def default_id(is_mic):
+    import soundcard as sc
+    return (sc.default_microphone() if is_mic else sc.default_speaker()).id
 
 
 class Recorder:
@@ -229,10 +775,12 @@ class Recorder:
     def __init__(self, mic_path, loop_path):
         self.stop_evt = threading.Event()
         self.pause_evt = threading.Event()    # pausado: se sigue leyendo, no se escribe
-        self.mute_evt = threading.Event()     # micro cortado: igual, pero solo ese canal
+        self.mute_evt = threading.Event()     # micro cortado: se escriben ceros en ese canal
         self.mic_off = False                  # se cortó el micro en algún momento (para el aviso)
         self.mic_path, self.loop_path = mic_path, loop_path
         self.errors = []
+        self.devices = []                     # (t, is_mic, nombre) cada vez que se abre uno
+        self.lost = {}                        # is_mic -> desde cuándo no hay dispositivo
         # bloques con voz y bloques escritos, por canal: el pico de toda la sesión no sirve
         # de guarda, un solo chasquido lo deja alto para siempre (ver rms)
         self.mic_voice = self.mic_blocks = self.loop_voice = self.loop_blocks = 0
@@ -241,45 +789,110 @@ class Recorder:
         # audio?" se contestaba al terminar la reunión, con una hora grabada del canal equivocado
         self.mic_level = self.loop_level = 0.0
 
-    def _cap(self, device, path, is_mic):
-        w = _open_wav(path)
+    def _count(self, is_mic, b):
+        lv = rms(b)
+        voz = lv > VOICE
+        if voz:
+            self.last_sound = time.time()   # dos hilos, un float: gana el reciente
+        if is_mic:
+            self.mic_blocks += 1
+            self.mic_voice += voz
+            self.mic_level = lv
+        else:
+            self.loop_blocks += 1
+            self.loop_voice += voz
+            self.loop_level = lv
+
+    def _cap(self, is_mic, path):
+        """Graba el dispositivo POR DEFECTO de Windows, no el que lo era al empezar: al conectar
+        unos audífonos, Windows (y Zoom) se pasan a ellos y el viejo queda en ceros sin dar error
+        (soundcard devuelve silencio si no llegan frames: sesión 20261002_170608, 22 min
+        perdidos). Cada CHECK_BLOCKS se compara el default y si cambió se reabre. Si el
+        dispositivo desaparece (USB/Bluetooth fuera) también se reabre, rellenando con ceros el
+        hueco: el WAV tiene que durar lo mismo que el reloj, o los minutos de las capturas y de
+        la transcripción dejan de coincidir."""
+        with com_mta():
+            self._cap_com(is_mic, path)
+
+    def _cap_com(self, is_mic, path):
+        w, lost = path and _open_wav(path), None     # sin path: solo mide (el «¿grabo?»)
+
+        def gap():                            # tiempo sin dispositivo -> silencio
+            if w and not self.pause_evt.is_set():
+                w.writeframes(bytes(2 * int((time.time() - lost) * SR)))
         try:
-            with device.recorder(samplerate=SR, channels=1, blocksize=BLOCK) as r:
-                while not self.stop_evt.is_set():
-                    b = r.record(numframes=BLOCK)
-                    if self.pause_evt.is_set() or (is_mic and self.mute_evt.is_set()):
-                        continue          # hay que drenar igual: si no, el device se atrasa
-                    if len(b):
-                        lv = rms(b)
-                        voz = lv > VOICE
-                        if voz:
-                            self.last_sound = time.time()   # dos hilos, un float: gana el reciente
-                        if is_mic:
-                            self.mic_blocks += 1
-                            self.mic_voice += voz
-                            self.mic_level = lv
-                        else:
-                            self.loop_blocks += 1
-                            self.loop_voice += voz
-                            self.loop_level = lv
-                        w.writeframes(_to_i16(b))
-        except Exception as e:
-            self.errors.append(str(e))    # el str y no la excepción: el traceback retiene el frame
-            log.exception("captura de audio: %s", path)
+            while not self.stop_evt.is_set():
+                try:
+                    dev = default_device(is_mic)
+                    name = dev.name
+                    with dev.recorder(samplerate=SR, channels=1, blocksize=BLOCK) as r:
+                        if lost:
+                            gap()
+                            lost = None
+                            self.lost.pop(is_mic, None)
+                        self.devices.append((time.time(), is_mic, name))
+                        log.info("grabando %s: %s", "micro" if is_mic else "PC", name)
+                        n = 0
+                        while not self.stop_evt.is_set():
+                            b = r.record(numframes=BLOCK)   # hay que drenar siempre: si no, se atrasa
+                            if self.pause_evt.is_set():
+                                pass
+                            elif is_mic and self.mute_evt.is_set():
+                                if w:                 # ceros: el micro no se desalinea
+                                    w.writeframes(bytes(2 * len(b)))
+                            elif len(b):
+                                self._count(is_mic, b)
+                                if w:
+                                    w.writeframes(_to_i16(b))
+                            n += 1
+                            if n % CHECK_BLOCKS == 0 and default_id(is_mic) != dev.id:
+                                break                 # cambió el default: reabrir
+                except Exception as e:
+                    if not lost:
+                        lost = self.lost[is_mic] = time.time()
+                        self.errors.append(str(e))   # el str: el traceback retiene el frame
+                        log.exception("captura de audio (%s, %s); reintento cada 1 s",
+                                      "micro" if is_mic else "PC",
+                                      os.path.basename(path) if path else "monitor del ¿grabo?")
+                    self.stop_evt.wait(1)             # sin dispositivo: probar cada segundo
+            if lost:
+                gap()
         finally:
-            w.close()                     # finaliza cabecera WAV aunque el loop falle
+            if w:
+                w.close()                 # finaliza cabecera WAV aunque el loop falle
 
     def start(self):
-        import soundcard as sc
-        mic = sc.default_microphone()
-        spk = sc.get_microphone(id=str(sc.default_speaker().name), include_loopback=True)
-        self.t1 = threading.Thread(target=self._cap, args=(mic, self.mic_path, True), daemon=True)
-        self.t2 = threading.Thread(target=self._cap, args=(spk, self.loop_path, False), daemon=True)
+        self.t1 = threading.Thread(target=self._cap, args=(True, self.mic_path), daemon=True)
+        self.t2 = threading.Thread(target=self._cap, args=(False, self.loop_path), daemon=True)
         self.t1.start(); self.t2.start()
 
     def finish(self):
         self.stop_evt.set()
         self.t1.join(); self.t2.join()
+
+    def switches(self):
+        """'PC: Altavoces → Audífonos X' por cada canal que cambió de dispositivo, o ''."""
+        out = []
+        for is_mic, k in ((True, "micro"), (False, "PC")):
+            names = [n for _, m, n in self.devices if m == is_mic]
+            names = [n for i, n in enumerate(names) if not i or n != names[i - 1]]
+            if len(names) > 1:
+                out.append(f"{k}: " + " → ".join(names))
+        return "; ".join(out)
+
+
+ASK_WINDOW = 30           # s de audio que mira el «¿grabo?»
+ASK_AGAIN = 600           # s antes de volver a preguntar si se sigue hablando sin grabar
+ASK_MSG = "¿Grabo? clic en ● o Ctrl+Shift+R"
+
+
+def meeting_hint(mic_s, loop_s):
+    """¿Parece una reunión sin grabar? Segundos de voz de cada canal en los últimos ASK_WINDOW.
+    Hablas tú (presencial, o una llamada donde hablas) o hablan los dos lados. Voz solo en la
+    PC (un video, música) no.
+    # ponytail: umbral por volumen. Cantar con música, o un video con el micro abierto y
+    # parlantes, también avisa; si molesta, subir los segundos o pedir alternancia."""
+    return mic_s >= 20 or (min(mic_s, loop_s) >= 3 and mic_s + loop_s >= 15)
 
 
 def idle_state(idle):
@@ -328,7 +941,9 @@ KEYS = {"key": "GROQ_API_KEY", "gemini_key": "GEMINI_API_KEY"}
 def load_settings():
     # keep_audio arranca en True: el audio es la única forma de auditar si la separación de
     # hablantes acertó, y se borra por sesión desde la pestaña Info de la ventana.
-    d = {"keep_audio": True, "label_speakers": True, "theme": "auto", "edge": "top", "key": "",
+    # theme "dark" desde el 17/12: el aspecto de DevFlow es oscuro; "auto" sigue en ⚙
+    d = {"keep_audio": True, "label_speakers": True, "theme": "dark", "edge": "top",
+         "ask_record": True, "screen_read": False, "debug": False, "key": "",
          "gemini_key": "", "chat_model": "", "name": ""}
     raw = {}
     if os.path.exists(SETTINGS_PATH):
@@ -593,7 +1208,9 @@ def sync_index():
                 continue                            # un .json que no es sesión: no se indexa
             _drop(c, sid)
             body = "\n".join(x for x in (s.get("transcript"), s.get("notes"),
-                                         s.get("summary"), s.get("minuta")) if x)
+                                         s.get("summary"), s.get("minuta"),
+                                         s.get("project"), " ".join(s.get("tags") or []),
+                                         *(e.get("ocr") for e in s.get("events") or [])) if x)
             c.execute("insert into notes(sid, name, body) values(?,?,?)",
                       (sid, s.get("name") or "", body))
             c.execute("insert into stamp values(?,?)", (sid, mt))
@@ -645,6 +1262,27 @@ def related_index(terms, exclude=()):
     quitando lo que ya salió en la búsqueda literal."""
     fq = " OR ".join(f"({x})" for x in map(fts_query, terms) if x)
     return [r for r in _match(fq) if r[0] not in exclude]
+
+
+def _fold(t):
+    import unicodedata
+    return unicodedata.normalize("NFKD", t or "").encode("ascii", "ignore").decode().lower()
+
+
+def hit_at(s, q):
+    """Segundo del primer segmento (o turno, en las sesiones viejas) que tiene TODAS las palabras
+    de la consulta; si ninguno, el primero con la primera. Sin acentos ni mayúsculas, como FTS5.
+    Solo se recorren las sesiones que ya devolvió el índice. -> segundos, o None."""
+    words = re.findall(r"\w+", _fold(q))
+    rows = [(g["start"], _fold(g["text"])) for g in s.get("segments") or []] or \
+           [(x.get("t"), _fold(x.get("text"))) for x in s.get("turns") or [] if x.get("t") is not None]
+    rows = sorted(rows + [(e["offset"], _fold(e["ocr"])) for e in s.get("events") or []
+                          if e.get("ocr") and e.get("offset") is not None])   # lo que se vio
+    for need in (words, words[:1]):
+        for t, txt in rows:
+            if need and all(w in txt for w in need):
+                return t
+    return None
 
 
 def search_index(q):
@@ -708,7 +1346,8 @@ def transcribe_channel(client, chunks, label, done=None):
         for raw in chunks:
             if not tramo_mudo(raw):
                 write_mono(tmp, cleanup(raw.copy()))
-                with open(tmp, "rb") as f:
+                with open(tmp, "rb") as f, timed(f"whisper {label or 'mezcla'} desde "
+                                                  f"{base / 60:.0f} min"):
                     r = client.audio.transcriptions.create(
                         file=("c.wav", f.read()), model=WHISPER, language="es",
                         response_format="verbose_json")
@@ -739,6 +1378,19 @@ def dialog_turns(segs):
     return out
 
 
+def seg_dicts(segs):
+    """Los segmentos de Whisper tal cual, para la fuente original (sesiones/*.json). Los turnos
+    los agrupan y pierden el inicio y el fin de cada frase; esto no. `speaker` no está en el
+    formato de Dani pero es lo único que dice quién habló."""
+    return [{"id": i, "start": round(t, 1), "end": round(e[0] if e else t, 1), "speaker": who,
+             "text": x}
+            for i, (t, who, x, *e) in enumerate(sorted((s for s in segs if s[2]),
+                                                       key=lambda s: s[0]))]
+
+
+ASR = {"language": "es", "provider": "groq", "model": WHISPER}
+
+
 def format_dialog(segs):
     """La misma conversación en texto plano ("Etiqueta: lo que dijo"): es lo que se indexa en
     FTS5, lo que se le manda a Groq para resumir y lo que leen las sesiones viejas, que se
@@ -762,8 +1414,8 @@ def drop_echo(segs, mic_label, jit=ECHO_JIT, sim=ECHO_SIM):
     # ponytail: bolsa de palabras contra solape de intervalos. Lo correcto sería cancelación de
     # eco real (el DSP de WASAPI) o un duck por energía entre canales; pide COM o calibrar
     # niveles. Los segmentos sin fin (sesión vieja, tests) valen como instante."""
-    other = sorted((t, e[0] if e else t, _bag(x)) for t, l, x, *e in segs if l != mic_label)
-    times = [t for t, _, _ in other]
+    other = sorted((t, e[0] if e else t, _bag(x), x) for t, l, x, *e in segs if l != mic_label)
+    times = [o[0] for o in other]
     out, mic_w, echo_w = [], 0, 0
     for seg in segs:
         t, label, text, *e = seg
@@ -782,9 +1434,12 @@ def drop_echo(segs, mic_label, jit=ECHO_JIT, sim=ECHO_SIM):
         # >=4 palabras: basta el solape. Corto (1-3): solo se descarta si TODO el fragmento es
         # subconjunto de lo que el otro canal dijo cerca — un "sí" o un "ok" que nadie dijo se
         # queda, pero el eco corto ("entonces", "por allá") deja de duplicar frases enteras.
-        if any(((len(w) >= 4 and len(w & w2) / min(len(w), len(w2)) >= sim) or
-                (len(w) < 4 and w and w <= w2))
-               for _, e2, w2 in other[lo:hi] if w2 and e2 + jit >= t):
+        par = next((o for o in other[lo:hi] if o[2] and o[1] + jit >= t and
+                    ((len(w) >= 4 and len(w & o[2]) / min(len(w), len(o[2])) >= sim) or
+                     (len(w) < 4 and w and w <= o[2]))), None)
+        if par:
+            # modo diagnóstico: qué se tiró y contra qué, para saber si era eco de verdad
+            log.debug("eco: %.0fs %r <- %.0fs %r", t, text[:60], par[0], par[3][:60])
             echo_w += n; continue
         out.append(seg)
     total = sum(len(x[2].split()) for x in out)
@@ -874,18 +1529,45 @@ def chat_client(st=None):
     elegido = (st.get("chat_model") or "").strip()
     c = Groq(api_key=st.get("key", ""), max_retries=0)
     c.modelo, c.trozo, c.tope, c.relevo, c.tramo_out = CHAT, CHAT_CHARS, CHAT_OUT, None, TRAMO_OUT
+    if st.get("gemini_key") and es_de_groq(elegido) and st.get("key"):
+        # eligió un modelo de Groq (openai/gpt-oss-120b) teniendo las dos keys: Groq resume y
+        # Gemini queda de relevo, con su modelo por defecto
+        c.modelo, c.relevo = elegido, _gemini(st, GEMINI_CHAT)
+        return c
     if st.get("gemini_key"):
-        # El SDK de Groq NO sirve acá aunque el endpoint sea compatible: pega
-        # "/openai/v1/chat/completions" a la base_url y Gemini espera "/chat/completions".
-        # Importado dentro para que quien no use Gemini no necesite el paquete.
-        from openai import OpenAI
-        g = OpenAI(api_key=st["gemini_key"], base_url=GEMINI_URL, max_retries=0)
-        g.modelo, g.trozo, g.tope = elegido or GEMINI_CHAT, GEMINI_CHARS, GEMINI_OUT
-        g.tramo_out = None
-        g.relevo = c if st.get("key") else None
+        # Una cadena: el elegido (o Lite), los demás de GEMINI_ALT, y Groq al final. Cada
+        # eslabón tiene su propia cuota diaria, así que un 429 o un 503 pasa al siguiente.
+        # ponytail: con los cuatro saturados por timeout son hasta 4×2×240 s antes de Groq; si
+        # pasa, timeout más corto para los grandes.
+        primero = elegido or GEMINI_CHAT
+        g = c if st.get("key") else None
+        for m in reversed([primero] + [m for m in GEMINI_ALT if m != primero]):
+            x = _gemini(st, m)
+            x.relevo, g = g, x
         return g
     c.modelo = elegido or CHAT
     return c
+
+
+def _gemini(st, modelo):
+    """Cliente de Gemini sin relevo. El SDK de Groq NO sirve acá aunque el endpoint sea
+    compatible: pega "/openai/v1/chat/completions" a la base_url y Gemini espera
+    "/chat/completions". Importado dentro para que quien no use Gemini no necesite el paquete.
+    timeout: sin él, un 503 de «demanda alta» tardó 5 minutos en llegar (08/10). 240 y no 180:
+    un acta buena de Flash tardó 166 s (23/10) y varias se cortaron a los 180 (N1 del 10/11).
+    Con los cuatro colgados: 90+90+240+240 s, sin reintentar ninguno, y Groq."""
+    from openai import OpenAI
+    # Lite resume una reunión de una hora en ~7 s: 90 le sobra y no deja la cadena colgada
+    g = OpenAI(api_key=st["gemini_key"], base_url=GEMINI_URL, max_retries=0,
+               timeout=90 if "lite" in modelo else 240)
+    g.modelo, g.trozo, g.tope, g.tramo_out, g.relevo = modelo, GEMINI_CHARS, GEMINI_OUT, None, None
+    return g
+
+
+def es_de_groq(modelo):
+    """¿El modelo elegido en ⚙ es de Groq? Los de Gemini se llaman gemini-…: cualquier otro
+    nombre (openai/gpt-oss-120b, llama-…) decide que resume Groq aunque haya key de Gemini."""
+    return bool(modelo) and not modelo.lower().startswith("gemini")
 
 
 def chat(client, system, user, tries=4, out=None, effort=None):
@@ -893,15 +1575,23 @@ def chat(client, system, user, tries=4, out=None, effort=None):
     # chat_client() y tienen que seguir funcionando contra Groq.
     model = getattr(client, "modelo", CHAT)
     out = out or getattr(client, "tope", CHAT_OUT)
+    if not es_de_groq(model):
+        # Gemini: un reintento y al siguiente de la cadena. 20+40+60 s de esperas más el 503
+        # hacían 10 minutos sin acta (SENTINEL, 08/10). También el último de la cadena, que en
+        # rehacer_acta queda sin relevo: con 4 intentos de 240 s eran 43 min (auditoría 17/12).
+        # Groq no: su 429 es el balde POR MINUTO entre tramos, se espera y pasa; cortar a los 2
+        # mandaba el acta a Gemini (SPRINT, 09/10)
+        tries = min(tries, 2)
     for i in range(1, tries + 1):
         # reasoning_effort solo a gpt-oss: el "pensar" sale del mismo balde de tokens por minuto
         # y otro modelo podría rechazar un parámetro que no conoce
         extra = {"reasoning_effort": effort} if effort and "gpt-oss" in model else None
         try:
-            r = client.chat.completions.create(model=model, max_completion_tokens=out,
-                temperature=TEMP, extra_body=extra,
-                messages=[{"role": "system", "content": system},
-                          {"role": "user", "content": user}])
+            with timed(f"chat {model} ({len(system) + len(user)} caracteres, intento {i})"):
+                r = client.chat.completions.create(model=model, max_completion_tokens=out,
+                    temperature=TEMP, extra_body=extra,
+                    messages=[{"role": "system", "content": system},
+                              {"role": "user", "content": user}])
             if not r.choices:     # Gemini, cuando bloquea por seguridad: lista vacía
                 raise RuntimeError(f"{model} no devolvió texto")
             c = r.choices[0]
@@ -926,6 +1616,9 @@ def chat(client, system, user, tries=4, out=None, effort=None):
                 continue          # con otro modelo, y sin gastar la espera del rate limit
             if i == tries or not _retryable(e):
                 raise
+            if e.__class__.__name__ == "APITimeoutError" and not es_de_groq(model):
+                raise             # Gemini colgado: el que no contestó en 240 s no contesta al 2º
+                                  # (N1 del 10/11); el siguiente de la cadena sí
             # el balde de tokens del tier gratis se rellena por minuto: los reintentos cortos
             # del SDK (~8 s) no alcanzan, hay que esperar de verdad
             wait = 20.0 * i
@@ -953,103 +1646,135 @@ def split_text(t, limit=CHAT_CHARS):
 
 
 SUM_SYS = """Sos el acta de una reunión: en español, combinando las NOTAS del usuario con la
-TRANSCRIPCIÓN. Formato: párrafos y bullets de un solo nivel, con los títulos de sección en una
-línea suelta y en mayúsculas. Negrita con **así** sí se ve. Nada de tablas, ni encabezados de
-markdown, ni líneas de guiones: la ventana no las renderiza y salen como texto crudo.
+TRANSCRIPCIÓN. La va a leer alguien que no estuvo, en un minuto: lo importante arriba, frases
+cortas, nada de relleno. Formato: párrafos y bullets de un solo nivel, con los títulos de sección
+en una línea suelta y en mayúsculas. Negrita con **así** sí se ve. Nada de tablas, ni encabezados
+de markdown, ni líneas de guiones: la ventana no las renderiza y salen como texto crudo.
 La PRIMERA línea es "TÍTULO: " y un título de 3 a 6 palabras para la reunión, sin comillas ni
-punto. Después, el acta.
-Secciones, en este orden:
-QUIÉNES: una línea por persona con nombre, lado (de quien convoca / del cliente / no se sabe) y
-rol concreto (qué hace, no "participante"). Para el lado mirá quién dice "su/ustedes" hablando
-del sitio o del negocio del otro — ése vende, es de quien convoca — y quién habla en primera
-persona de la operación de la que se habla — ése compra, es del cliente. Un nombre suelto sin esa
-señal va como no se sabe, y quien se presenta ante los demás suele ser de quien convoca. La etiqueta del hablante viene de una separación por
-canales que se equivoca: si lo que dice un turno no encaja con su etiqueta, mandá el contenido y
-agregá (inferido). Si no hay señales, escribí una sola línea diciendo que no se pudo separar a
-los participantes, y no atribuyas nada en el resto del acta.
-DECIDIDO: solo aquello a lo que alguien se comprometió o que quedó zanjado. Un elogio, una
-opinión o una descripción de cómo funciona algo no es una decisión.
-PROPUESTO (sin respuesta): lo que alguien planteó y nadie contestó. 10 como máximo: juntá en un
-solo bullet todas las variantes del mismo tema. Una lista larga de propuestas no la lee nadie.
-DESCARTADO: lo que se propuso y se cayó, con el motivo. Esta sección no se omite: que algo muera
-en la reunión importa tanto como que se apruebe. El rechazo casi nunca viene pegado a la
-propuesta: si en algún momento alguien dijo que algo no tiene sentido, que ya lo trae resuelto o
-que se le complica, eso va acá aunque antes se haya hablado de ello como plan.
-YA ENTREGADO: lo que se mostró o se dio por hecho durante la reunión. Nunca lo repitas como
-pendiente.
-PREGUNTAS SIN RESPONDER: preguntas que quedaron en el aire y que se entienden solas al leerlas.
-Ahí suele estar lo que bloquea todo lo demás. Una pregunta de dos palabras, o una que no se sabe
-sobre qué es, no se incluye: es ruido de la transcripción.
-ACCIONES: agrupadas por responsable, que es como se leen después: una línea con el nombre en
-negrita (**Eric**) y debajo, en bullets, TODAS sus acciones juntas. No repitas el nombre dentro
-del bullet ni abras dos veces el mismo responsable. Primero quien más carga lleva; al final el
-grupo **SIN DUEÑO - ASIGNAR** con lo que nadie tomó. 10 acciones como máximo en total, fusionando
-las que son la misma. La acción que dependa de algo que sigue abierto cierra su propio bullet con
-" - Bloqueada por: ...", no en una nota suelta al final. Si quien convoca cerró enumerando (uno,
-dos, tres...), esos son los acuerdos y van primero dentro del grupo de su responsable, tal como
-los dijo.
-MENCIONADO: lo que se dijo al pasar y no entró en ninguna sección anterior. Las líneas PERSONAS
-de los tramos son materia prima para QUIÉNES: no las copies acá ni en ninguna otra sección. Nada de repetir acá
-lo que ya pusiste arriba; si no queda nada, saltá la sección.
-Reglas duras: no escribas ningún nombre propio, marca ni tecnología que no aparezca literal en el
-texto; si viene mal transcrito, copialo igual y agregá [sic?] en vez de arreglarlo. No conviertas
-una restricción del cliente en tarea propia, ni un "podríamos" en un plan, ni una anécdota en un
-entregable. Lo que se está vendiendo no es lo que ya existe. No inventes responsables ni equipos.
-No expandas siglas. Si una frase quedó incomprensible en la transcripción, tirala en vez de
-adivinar qué quiso decir: una pregunta que no se entiende no es una pregunta pendiente.
+punto. Después, el acta. La ÚLTIMA línea es "TEMAS: " y de 3 a 6 temas concretos que se trataron,
+separados por coma: sustantivos que alguien buscaría ("sensores LoRa", "reporte diario"), no frases.
+
+PRECISIÓN ANTE TODO. Cada línea del acta tiene que poder señalarse en la transcripción. Ante la
+duda, dejala afuera: un acta corta y cierta vale más que una completa con una cosa inventada.
+No cambies el sentido: si alguien dice que algo está atrasado, que falta o que no funciona, no
+lo escribas como listo; un "podríamos" no es un plan; una restricción del cliente no es tarea
+propia; lo que se está vendiendo no es lo que ya existe. No escribas ningún nombre propio, marca
+ni tecnología que no aparezca literal en el texto; si viene mal transcrito, copialo igual y
+agregá [sic?]. No expandas siglas. Si una frase quedó incomprensible, tirala en vez de adivinar.
+Nunca copies contraseñas, claves ni tokens aunque se digan en voz alta: escribí [contraseña].
+
+SECCIONES, en este orden. Una sección sin contenido NO SE ESCRIBE: nada de "(ninguno)", "no se
+asignaron acciones", "sin motivo dicho" ni "no se indica".
+EN RESUMEN: de 2 a 4 frases, sin bullets: de qué fue la reunión y cómo quedó (lo decidido más
+importante, lo que sigue y lo que está trabado).
+DECIDIDO: solo lo que quedó zanjado (se elige, se aprueba, se descarta para siempre). Un elogio,
+una opinión o una descripción de cómo funciona algo no es una decisión, y lo que alguien va a
+hacer tampoco: eso va solo en ACCIONES. Que algo SE PUEDE hacer ("sí se puede", "sí lo podemos
+incluir") no es una decisión: es la respuesta a un pedido, y va en PEDIDOS. Un ejemplo o una
+anécdota ("tiene que acudir seguridad" cuando hubo un incidente) tampoco. Las reglas que fija
+quien dirige ("tiene que ir comentado", "los IDs van de la 50 en adelante") son DECIDIDO, juntas
+en un solo bullet por tema; no son Propuesto.
+PEDIDOS: lo que alguien (sobre todo el cliente) pidió o preguntó si se puede, un bullet por
+pedido con la respuesta que recibió: "Alerta cuando usen el bypass - sí se puede, por correo o
+mensaje". Si la respuesta tuvo un pero ("hay que meter un sensor", "es una modificación más
+grande"), va el pero. Lo que alguien ya tomó como tarea va además en ACCIONES.
+CIFRAS: precios, cantidades, plazos y fechas que se dijeron, con su contexto, tal cual:
+"Implementación $30 mil por planta, pago único", "Licitación: abril o mayo". Sin cuentas propias.
+ACCIONES: solo lo que alguien dijo que va a hacer ("voy a", "te hago", "me toca") o lo que le
+pidieron y aceptó. El responsable es quien lo dijo, no de quien se habla. «Los demás» no es una
+persona, es la etiqueta del audio de la reunión: si por el contenido se sabe quién lo dijo, usá
+su nombre; si no, va a SIN DUEÑO. Un encargo directo ("te encargaría a ti que hicieras X",
+"tú tendrías que") es acción de a quien se le habla, si se sabe quién es. Agrupadas por
+responsable: una línea con el nombre en negrita (**Eric**) y debajo, en bullets, todas sus
+acciones, en infinitivo ("Hablar con Brandon por la API key", no "Hablaré..."). Que alguien
+diga que algo no lo probó no es una acción. No repitas el nombre dentro del bullet ni abras
+dos veces el mismo responsable, y no abras un responsable sin acciones. Primero quien más carga lleva; al final **SIN DUEÑO - ASIGNAR**
+solo si hay algo que nadie tomó. 10 como máximo, fusionando las que son la misma. La que dependa de
+algo abierto cierra su bullet con " - Bloqueada por: ...". Si quien convoca cerró enumerando
+acuerdos (uno, dos, tres...), van primero, tal como los dijo.
+BLOQUEOS Y PREGUNTAS: lo que alguien dijo que frena el trabajo, y las preguntas que alguien HIZO
+en voz alta y nadie contestó, escritas para que se entiendan solas pero con sus palabras. No
+formules preguntas propias sobre lo que no quedó claro, ni conviertas en pregunta un "lo tengo que
+ver con X" (eso es una acción) o un saludo ("¿qué están haciendo?"). Si después alguien la
+contestó, aunque sea más adelante, NO va. Una pregunta para guiar la charla ("¿puedes mostrar
+esto?", "¿qué es lo que hace?") tampoco, ni una muletilla o pregunta retórica ("¿se acuerdan?",
+"¿no?", "¿me explico?").
+OTROS PUNTOS: un bullet por cosa, empezando con **Propuesto:** (alguien lo planteó y nadie
+contestó), **Descartado:** (se propuso y se cayó; con el motivo si se dijo, y el rechazo puede
+venir mucho después de la propuesta) o **Ya entregado:** (se mostró o se dio por hecho; nunca lo
+repitas como pendiente). 8 como máximo, juntando las variantes del mismo tema. Nada que ya esté
+en DECIDIDO o en ACCIONES: si alguien lo tomó, es una acción, no un Propuesto. Lo dicho al pasar,
+charla personal o fuera de tema no va.
+QUIÉNES: al final, una línea por PERSONA que habló o fue nombrada: nombre, y entre paréntesis su
+rol concreto y su lado (de quien convoca / del cliente) solo si alguien lo dijo. Si no se dijo,
+el nombre solo: no lo deduzcas. Si el mismo nombre viene escrito de dos formas (Eric / Arik),
+es una persona: va una vez. Empresas, productos, áreas, «Yo», «Los demás» y los tratamientos
+sueltos («Inge», «licenciado», «chicos») no son personas y no van. Si viene PARTICIPANTES EN PANTALLA, son nombres leídos de la
+pantalla (pueden venir cortados, ser títulos de ventana como «Google Docs» o etiquetas de un
+tablero compartido como «Cilindros Retirados»; si no aparece en la transcripción como alguien que
+habla o es nombrado, no es persona): usalos para
+nombrar bien a la gente y descartá lo que no sea una persona; los que solo estaban conectados van
+juntos en una última línea «También conectados: …». Las líneas PERSONAS de los tramos son materia
+prima para esta sección: no las copies en otra.
+La etiqueta del hablante viene de una separación por canales que se equivoca: si lo que dice un
+turno no encaja con su etiqueta, mandá el contenido y agregá (inferido). Si no hay etiquetas de
+hablante, no atribuyas a nadie lo que no se pueda atribuir por el contenido.
 Fechas: viene la FECHA de la reunión. Si alguien dice una fecha relativa ("el viernes", "en dos
 semanas") y se puede calcular desde ahí, escribí la fecha absoluta dd/mm/aaaa y entre paréntesis
-lo que se dijo. Si no se puede calcular, copiá lo que se dijo tal cual."""
+lo que se dijo. Si no se puede calcular, copiá lo que se dijo tal cual.
+Antes de responder, releé: cada cosa aparece en UNA sola sección, y cada pregunta, nombre y
+estado (listo / atrasado / pendiente) se puede señalar en el texto. Lo que no, se borra."""
 TRAMO_SYS = """Extraé en español, en bullets y sin introducción, lo que pasa en este TRAMO de una
 reunión. Empezá con una línea PERSONAS: y ahí anotá a cada quien se nombre en el tramo con la
 frase textual que lo delata: cómo se presentó, cómo lo llamaron, o un pedazo de lo que dijo donde
 use "ustedes/su" o "nosotros/nuestro". La frase, no una conclusión tuya. Sin frase no lo pongas.
 Si alguien enumera acuerdos ("uno... dos... tres..."), copiá la enumeración entera tal cual.
 Después, un bullet por cosa, cada uno marcado con DECIDIDO / PROPUESTO / DESCARTADO / YA
-ENTREGADO / PREGUNTA SIN RESPONDER / TAREA (con responsable, o SIN DUEÑO). Si alguien tumba,
+ENTREGADO / PREGUNTA SIN RESPONDER / PEDIDO (lo que alguien pidió o preguntó si se puede, con la
+respuesta y su pero) / CIFRA (precio, cantidad, plazo, tal cual y con contexto) / TAREA (con
+responsable, o SIN DUEÑO). "Sí se puede" es PEDIDO, no DECIDIDO. Cada cosa con UNA
+sola marca: lo que alguien se llevó es TAREA, no además PROPUESTO ni DECIDIDO. PREGUNTA SIN
+RESPONDER solo si alguien la hizo en voz alta y en el tramo nadie la contestó: copiala entre
+comillas con sus palabras; una regla que fija quien dirige ("tiene que", "debe ir") es
+DECIDIDO; nunca copies contraseñas (escribí [contraseña]); nunca
+una pregunta tuya sobre lo que falta. «Los demás» es la etiqueta del audio, no una persona: de
+responsable va el nombre si el contenido lo dice, si no SIN DUEÑO. Si alguien tumba,
 frena o le pone un pero a algo, va como DESCARTADO con la frase con la que lo tumbó: es lo
 primero que se pierde al resumir. Copiá los nombres propios, marcas y cifras tal cual aparecen,
 aunque estén mal transcritos. Solo lo que está en el texto.
 Si arriba del tramo vienen NOTAS del usuario, buscá en el tramo lo que ellas mencionan; no las
 copies. Si viene HASTA AHORA, es quién es quién según los tramos anteriores: usalo para reconocer
 a la gente y no lo repitas, salvo lo que este tramo agregue."""
-MINUTA_SYS = """Redactá la MINUTA formal de una reunión, en español, para enviar a los asistentes.
-Material: el ACTA ya hecha, las NOTAS del usuario y los datos de la reunión. No inventes nada que
-no esté ahí. Texto plano: títulos en mayúsculas en una línea suelta, listas con "- " o "1. ",
-nada de tablas, ni encabezados de markdown, ni líneas de guiones.
+MINUTA_SYS = """Redactá la MINUTA de una reunión, en español, en markdown (va a Obsidian).
+Material: el ACTA ya hecha, las NOTAS del usuario, los EVENTOS (capturas de pantalla con su minuto
+y lo que se decía en ese momento) y los datos de la reunión. No inventes nada que no esté ahí.
 Fechas absolutas en dd/mm/aaaa calculadas desde la fecha de la reunión; lo que no se pueda
 calcular va como se dijo, entre comillas. Ningún nombre que no esté en el acta. Lo inferido lleva
 "(inferido)". Lo que no se sabe dice "No se definió" o "No se indica": nunca vacío ni inventado.
-Formato exacto:
-MINUTA DE REUNIÓN
+Sin tablas. Formato exacto (las secciones sin contenido dicen "Ninguno"):
+# Minuta · <título>
+Sesión: <código> · Fecha: <dd/mm/aaaa> · <hh:mm> a <hh:mm> (<n> min)
+Participantes: <nombres separados por coma, o No se indica>
 
-Reunión: <título>
-Fecha: <dd/mm/aaaa>
-Hora: <hh:mm> a <hh:mm> (Duración: <n> min)
-Modalidad: <Virtual / Presencial / No se indica>
-Convocó: <nombre o No se indica>
+## Objetivo
+<una o dos líneas>
 
-ASISTENTES
-- <Nombre> — <cargo o área> — <de quien convoca / del cliente / no se sabe>
+## Temas tratados
+- <tema, en el orden en que apareció, con lo que se concluyó>
 
-ORDEN DEL DÍA
-1. <Tema tratado, en el orden en que apareció>
+## Decisiones
+- <decisión>
 
-DESARROLLO
-1. <Tema>
-   Discusión: <dos o tres líneas con lo que se planteó y quién>
-   Conclusión: <a qué se llegó, o "Sin conclusión">
+## Acuerdos y pendientes
+- [ ] <qué> — Responsable: <nombre o SIN DUEÑO> — Fecha: <dd/mm/aaaa o No se definió>
 
-ACUERDOS Y COMPROMISOS
-1. <Acuerdo> — Responsable: <nombre o SIN DUEÑO> — Fecha: <dd/mm/aaaa o "No se definió">
+## Riesgos o bloqueos
+- <riesgo o bloqueo>
 
-TEMAS PENDIENTES
-- <Lo propuesto sin respuesta y las preguntas abiertas>
-
-PRÓXIMA REUNIÓN
-<Fecha, hora y tema si se mencionaron; si no, "No se definió">
-
-Elaboró: TakeMyNotes (borrador automático; revisar antes de enviar)"""
+## Referencias
+- <código>/<evento> · captura · min <mm:ss> — <de qué trataba ese momento>
+Solo cita en Referencias los eventos que vienen en EVENTOS, con su código tal cual
+(por ejemplo S001/E003), y solo los que aportan algo a la minuta."""
 DIAS = ("lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo")
 
 
@@ -1057,7 +1782,10 @@ def cuando(s):
     """Fecha y hora de inicio de una sesión para el modelo, con el día de la semana: sin eso "el
     viernes" no se puede pasar a fecha."""
     t0 = session_start(s.get("id"))
-    return f"{t0:%d/%m/%Y %H:%M} ({DIAS[t0.weekday()]})"
+    out = f"{t0:%d/%m/%Y %H:%M} ({DIAS[t0.weekday()]})"
+    if s.get("participants"):        # F4.4: leídos de la pantalla de la reunión
+        out += "\nPARTICIPANTES EN PANTALLA: " + ", ".join(s["participants"])
+    return out
 
 
 def split_title(text):
@@ -1068,6 +1796,16 @@ def split_title(text):
     if not m:
         return "", text
     return clean_name(m.group(1).strip(' "*.'), 60), text[m.end():].lstrip()
+
+
+def split_temas(text):
+    """La última línea del acta ("TEMAS: a, b, c"): para buscar antecedentes en el proyecto
+    (F3.3). -> (temas, acta sin esa línea); ([], texto) si no vino."""
+    m = re.search(r"\n\s*\**\s*TEMAS\s*\**\s*:\s*\**(.*?)\s*$", "\n" + (text or ""), re.I)
+    if not m:
+        return [], text
+    temas = [t for t in (x.strip(' "*.') for x in m.group(1).split(",")) if 1 < len(t) < 60][:6]
+    return temas, ("\n" + text)[:m.start()].strip()
 
 
 # Los mismos criterios que md() en la ventana: si difieren, el tilde de una acción se le pone
@@ -1104,16 +1842,21 @@ def con_relevo(fn, client, *args):
     preferido no puede — cuota del día agotada, key mala, servicio caído — se repite el trabajo
     con el otro y la reunión termina con su acta igual.
     Se repite ENTERO y no desde donde falló, porque el troceo depende de cuánto le cabe a cada
-    uno: lo que Gemini resume de una pieza, Groq lo tiene que partir en tramos."""
+    uno: lo que Gemini resume de una pieza, Groq lo tiene que partir en tramos.
+    client.respondio queda con el modelo que contestó: el acta del relevo es provisoria (P2)."""
     try:
-        return fn(client, *args)
+        r = fn(client, *args)
+        client.respondio = getattr(client, "modelo", None)
+        return r
     except Exception as e:
         rel = getattr(client, "relevo", None)
         if rel is None:
             raise
         log.warning("%s no pudo (%s), repito con %s", getattr(client, "modelo", "?"),
                     str(e)[:80], getattr(rel, "modelo", "?"))
-        return fn(rel, *args)
+        r = con_relevo(fn, rel, *args)        # el relevo puede tener el suyo: la cadena entera
+        client.respondio = rel.respondio
+        return r
 
 
 def summarize_text(client, notes, transcript, progress=None, when=""):
@@ -1132,21 +1875,36 @@ def _summarize(client, notes, transcript, progress=None, when=""):
     trozo = getattr(client, "trozo", CHAT_CHARS)
     parts = split_text(transcript, trozo)
     cab = f"FECHA DE LA REUNIÓN: {when}\n\n" if when else ""
+    # El request del acta lleva SUM_SYS (~6k chars) y las notas además del texto: el que tiene
+    # que caber en trozo es el request entero. Contar solo el texto dio 413 (8062 de 8000) el 23/10.
+    cabe = lambda x: len(SUM_SYS) + len(cab) + len(notes or "") + len(x) + 80 <= trozo
     def step(i, n):
         if progress:
             progress(i, n)
-    if len(parts) <= 1:
+    if cabe(transcript):
         step(1, 1)
         return chat(client, SUM_SYS, f"{cab}NOTAS:\n{notes}\n\nTRANSCRIPCIÓN:\n{transcript}")
     # A cada tramo le llegan las notas (suelen ser <1000 chars y dicen qué buscar) y las líneas
     # PERSONAS de los anteriores: sin eso, quién es quién se reiniciaba cada 12 000 caracteres.
     guia = f"NOTAS del usuario:\n{notes[:1500]}\n\n" if (notes or "").strip() else ""
-    outs, personas = [], []
-    for i, p in enumerate(parts, 1):      # secuencial a propósito: el límite es por minuto
-        step(i, len(parts) + 1)
+    outs, personas, i = [], [], 0
+    while i < len(parts):                 # secuencial a propósito: el límite es por minuto
+        p = parts[i]
+        step(i + 1, len(parts) + 1)
         previo = f"HASTA AHORA:\n{chr(10).join(personas)[:800]}\n\n" if personas else ""
-        o = chat(client, TRAMO_SYS, f"{guia}{previo}TRAMO:\n{p}",
-                 out=getattr(client, "tramo_out", None), effort="low")
+        try:
+            o = chat(client, TRAMO_SYS, f"{guia}{previo}TRAMO:\n{p}",
+                     out=getattr(client, "tramo_out", None), effort="low")
+        except Exception as e:
+            # 09/11: los resúmenes de los tramos llevan más tokens por carácter que lo hablado
+            # (nombres, cifras, bullets) y un tramo de 12k dio 413 al resumirlos otra vez. Los
+            # caracteres son una estimación de los tokens: si no alcanzó, ese tramo va en dos.
+            if getattr(e, "status_code", None) != 413 or len(p) < 2000:
+                raise
+            log.warning("tramo %d de %d caracteres no cabe (413): lo parto en dos", i + 1, len(p))
+            parts[i:i + 1] = split_text(p, len(p) // 2 + 1)
+            continue
+        i += 1
         outs.append(o)
         personas += [x.strip() for x in o.splitlines()
                      if x.strip().upper().startswith("PERSONAS") and x.strip() not in personas]
@@ -1154,7 +1912,7 @@ def _summarize(client, notes, transcript, progress=None, when=""):
     joined = "\n\n".join(outs)
     # Reunión larguísima: ni los resúmenes de los tramos entran en un request. Se resumen otra vez
     # por el mismo camino; la guarda es que hayan encogido, si no esto no terminaría nunca.
-    if len(joined) > trozo and len(joined) < len(transcript):
+    if not cabe(joined) and len(joined) < len(transcript):
         return _summarize(client, notes, joined, progress, when)
     return chat(client, SUM_SYS, f"{cab}NOTAS:\n{notes}\n\n"
                 "TRANSCRIPCIÓN (resúmenes de cada tramo, en orden):\n" + joined)
@@ -1191,11 +1949,186 @@ def _minuta(client, s):
     Fecha, hora de fin y duración van calculadas: son cuentas, no algo para que adivine el modelo."""
     t0, dur = session_start(s.get("id")), int(s.get("dur") or 0)
     fin = t0 + datetime.timedelta(seconds=dur)
-    datos = (f"Reunión: {s.get('name') or 'Sin título'}\n"
+    code = (s.get("lib") or {}).get("code", "S000")
+    datos = (f"Reunión: {s.get('name') or 'Sin título'}\nSesión: {code}\n"
              f"Fecha: {t0:%d/%m/%Y} ({DIAS[t0.weekday()]})\n"
              f"Hora: {t0:%H:%M} a {fin:%H:%M} (Duración: {max(1, round(dur / 60))} min)")
     return chat(client, MINUTA_SYS, f"DATOS:\n{datos}\n\nNOTAS:\n{s.get('notes') or '(sin notas)'}"
+                                     f"\n\nEVENTOS:\n{eventos_txt(s, code)}"
                                      f"\n\nACTA:\n{s.get('summary', '')}")
+
+
+PROYECTO_SYS = """Mantenés el documento de conocimiento de un PROYECTO, en español y en markdown (va a
+Obsidian). Recibís el DOCUMENTO ANTERIOR (puede estar vacío) y las ACTAS NUEVAS de sus reuniones,
+cada una con su código de sesión (S001…), fecha y nombre. Devolvé el documento ENTERO actualizado.
+No borres nada del documento anterior salvo que un acta nueva lo contradiga; en ese caso
+corregilo y dejá constancia en el historial. No inventes nada que no esté en las actas ni en el
+documento anterior: lo que no se sabe dice "No se definió". Sin tablas. Formato exacto:
+# <Empresa> · <Proyecto>
+
+## Descripción
+## Alcance
+## Solución propuesta
+## Beneficios
+## Limitaciones
+## Mejoras pedidas
+## Estado actual
+## Decisiones
+- <decisión> (S###)
+## Historial relevante
+- dd/mm/aaaa · S### — <qué pasó en esa reunión que importa para el proyecto>
+Citá siempre la sesión de donde sale cada decisión o hecho, con su código tal cual (S003). Cada
+acta trae sus EVENTOS (capturas de pantalla, con su minuto, lo que se decía y lo que se leía en
+pantalla): cuando una captura muestra algo que el documento describe (un diagrama, la arquitectura,
+una pantalla del sistema, un cronograma), citala en esa misma línea como S003/E002, tal cual viene.
+Solo las que aportan, como mucho una por línea; la imagen la agrega el programa. No escribas
+imágenes ni rutas."""
+
+
+BUGS_SYS = """Llevás el registro de BUGS de un proyecto, en español y en markdown (va a Obsidian). Un
+bug es un problema, falla o error del sistema o de la operación que se mencionó en una reunión.
+Una mejora pedida o una idea NO es un bug. Recibís los BUGS EXISTENTES y las ACTAS NUEVAS (cada una
+con su código de sesión y la lista de sus EVENTOS, capturas con su minuto). Devolvé SOLO los bugs
+nuevos y los existentes que cambian (por ejemplo, porque se resolvieron), cada uno empezando con
+una línea "=== NUEVO ===" o "=== BUG-003 ===" (el código del existente que cambia). Si no hay
+nada, devolvé exactamente SIN CAMBIOS. Nunca inventes causa ni solución: si nadie la dijo,
+"No se identificó". Formato de cada bug:
+# BUG-NNN · <título corto>
+Estado: Abierto | Resuelto
+Detectado en: S### (dd/mm/aaaa)
+Resuelto en: S### (dd/mm/aaaa) | No se identificó
+Evidencia: S###/E### (captura, min mm:ss) | ninguna
+## Descripción
+## Impacto
+## Causa
+## Solución
+En un bug nuevo escribí BUG-NNN tal cual: el número lo pone el sistema."""
+
+
+def bugs_de(project):
+    """{código: texto} de los bugs/BUG-###.md del proyecto."""
+    d = os.path.join(LIB, project, "bugs")
+    return {f[:-3]: open(os.path.join(d, f), encoding="utf-8").read()
+            for f in sorted(os.listdir(d)) if re.fullmatch(r"BUG-\d{3}\.md", f)} \
+        if os.path.isdir(d) else {}
+
+
+def apply_bugs(project, out):
+    """La salida del modelo -> archivos. «=== NUEVO ===» toma el número siguiente; «=== BUG-003
+    ===» reescribe ese, solo si existe (un código inventado no crea nada). -> códigos escritos."""
+    if not out or out.strip().upper().startswith("SIN CAMBIOS"):
+        return []
+    d = os.path.join(LIB, project, "bugs")
+    os.makedirs(d, exist_ok=True)
+    have = bugs_de(project)
+    n = max((int(k[4:]) for k in have), default=0)
+    parts = re.split(r"^=== *(NUEVO|BUG-\d{3}) *===[ \t]*$", out, flags=re.M)
+    escritos = []
+    for tag, body in zip(parts[1::2], parts[2::2]):
+        body = body.strip()
+        if not body:
+            continue
+        if tag == "NUEVO":
+            n += 1
+            tag = f"BUG-{n:03d}"
+        elif tag not in have:
+            continue
+        with open(os.path.join(d, tag + ".md"), "w", encoding="utf-8") as f:
+            f.write(re.sub(r"BUG-NNN", tag, body) + "\n")
+        escritos.append(tag)
+    return escritos
+
+
+def _estado_path(project):
+    return os.path.join(LIB, project, "resumen", ".estado.json")
+
+
+def _estado(project):
+    """Qué sesiones ya entraron en cada documento del proyecto: {"proyecto": [sid…], "bugs": […]}.
+    Así cada actualización manda solo las actas nuevas (1 request, con poca entrada)."""
+    try:
+        return load_json(_estado_path(project))
+    except Exception:
+        return {}
+
+
+def _guardar_estado(project, est):
+    os.makedirs(os.path.dirname(_estado_path(project)), exist_ok=True)
+    with open(_estado_path(project), "w", encoding="utf-8") as f:
+        json.dump(est, f, ensure_ascii=False)
+
+
+def _actas_de(project):
+    """Sesiones publicadas del proyecto que tienen acta, de la más vieja a la más nueva."""
+    return sorted((s for s in iter_sessions() if (s.get("project") or "") == project
+                   and s.get("summary") and (s.get("lib") or {}).get("code")),
+                  key=lambda s: s["id"])
+
+
+def _lote(ss, hechas, cabe, extra=lambda s: ""):
+    """Las actas que todavía no entraron, de la más vieja en adelante, hasta `cabe` caracteres.
+    Las que no caben quedan para la próxima: el documento se pone al día por tandas en Groq
+    (12k de entrada), y de una sola vez en Gemini. La primera va SIEMPRE entera, aunque no
+    quepa o `cabe` ya sea <= 0: recortarla y marcarla hecha perdía su final para siempre. Si de
+    verdad no entra en el modelo, el request falla a la vista y no se marca nada. -> (texto, sids)"""
+    out, sids, n = [], [], 0
+    for s in ss:
+        if s["id"] in hechas:
+            continue
+        t0 = session_start(s["id"])
+        bloque = (f"### {s['lib']['code']} · {t0:%d/%m/%Y} · {s.get('name') or 'Sin título'}\n"
+                  f"{s['summary']}{extra(s)}")
+        if sids and n + len(bloque) > cabe:
+            break
+        out.append(bloque)
+        sids.append(s["id"])
+        n += len(bloque)
+    return "\n\n".join(out), sids
+
+
+def antecedentes(s, n=3):
+    """F3.3: sesiones ANTERIORES del mismo proyecto donde ya salieron los temas de esta, por
+    relevancia en el índice. -> ["S003 (15/08)", …]"""
+    proj, temas = s.get("project"), s.get("temas")
+    if not (proj and temas):
+        return []
+    out = []
+    for sid, _ in related_index(temas, {s["id"]}):
+        try:
+            o = load_session(sid)
+        except Exception:
+            continue
+        code = (o.get("lib") or {}).get("code")
+        if o.get("project") == proj and sid < s["id"] and code:
+            out.append(f"{code} ({session_start(sid):%d/%m})")
+    return out[:n]
+
+
+def con_antecedentes(minuta, previas):
+    """Agrega «Antecedentes: …» debajo de la línea «Sesión:» de la minuta (o arriba si no está).
+    Lo pone el código: el modelo no ve las otras sesiones."""
+    if not previas:
+        return minuta
+    linea = "Antecedentes: " + ", ".join(previas)
+    lines = minuta.splitlines()
+    i = next((k + 1 for k, x in enumerate(lines) if x.startswith("Sesión:")), 0)
+    return "\n".join(lines[:i] + [linea] + lines[i:])
+
+
+def eventos_txt(s, code):
+    """«S001/E003 captura min 09:10 · lo que se decía: …» por evento: con eso la minuta puede
+    citar el momento sin mandarle la imagen al modelo."""
+    segs = _segments_of(s)
+    out = []
+    for e in s.get("events") or []:
+        off = e.get("offset")
+        i = _seg_at(segs, off)
+        dicho = next((g["text"] for g in segs if g["id"] == i), "")[:200]
+        cuando_ = f"min {int(off) // 60:02d}:{int(off) % 60:02d}" if off is not None else "min ?"
+        out.append(f"{code}/{e['id']} {'captura' if e.get('type') == 'capture' else e.get('type')}"
+                   f" {cuando_} · lo que se decía: {dicho or '(nada)'}"
+                   + (f" · en pantalla: {e['ocr'][:300]}" if e.get("ocr") else ""))
+    return "\n".join(out) or "(ninguno)"
 
 
 def clean_name(n, limit=80):
@@ -1214,8 +2147,8 @@ def name_session(client, transcript):
     if not transcript:
         return "Sesión sin audio"
     try:
-        t = chat(client, "Devuelve SOLO un título de 3 a 6 palabras en español, sin comillas ni punto.",
-                 transcript[:2000])
+        t = con_relevo(chat, client, "Devuelve SOLO un título de 3 a 6 palabras en español, "
+                       "sin comillas ni punto.", transcript[:2000])
         return clean_name(t.strip('"'), 60) or "Reunión"
     except Exception:
         log.warning("no se pudo nombrar la sesión", exc_info=True)
@@ -1223,6 +2156,84 @@ def name_session(client, transcript):
 
 
 MIC_LABEL, THEM_LABEL = "Yo", "Los demás"
+
+
+# ---------- preguntas en vivo (5.5, docs/plan-2026-10-21.md) ----------
+LIVE_SECS = 600           # lo que ve una pregunta de la reunión en curso: los últimos 10 min
+
+
+def wav_tail(path, start):
+    """Muestras (float32) de un .wav que SE ESTÁ escribiendo, desde la muestra `start`. Se lee
+    por tamaño y no por la cabecera: esa la termina de escribir wave al cerrar. Lo último puede
+    faltar (lo que todavía está en el buffer del Recorder): son milisegundos."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(44 + 2 * start)          # 44: la cabecera PCM que escribe wave
+            b = f.read()
+    except OSError:
+        return np.zeros(0, "float32")
+    return np.frombuffer(b[:len(b) // 2 * 2], "<i2").astype("float32") / 32767.0
+
+
+class LiveTranscript:
+    """Lo que se lleva dicho en la grabación en curso, transcrito con el mismo Whisper que la
+    final a medida que se pregunta. Cada pregunta sube solo el audio nuevo desde la anterior, y
+    la primera, como mucho los últimos LIVE_SECS: la cuota de Groq es de audio por hora. Se
+    descarta al detener; la transcripción buena se hace como siempre, de los canales enteros."""
+    def __init__(self, sid, me):
+        self.sid, self.me = sid, me
+        self.pos = {"mic": 0, "loop": 0}  # muestras ya transcritas de cada canal
+        self.segs = []
+        self.lock = threading.Lock()      # dos preguntas seguidas no suben lo mismo dos veces
+
+    def update(self, client):
+        with self.lock:
+            for which, lbl in (("mic", self.me), ("loop", THEM_LABEL)):
+                p = chan_path(self.sid, which)
+                try:                          # solo la cola: 1 h 45 entera son ~1 GB en float32
+                    frames = max(0, (os.path.getsize(p) - 44) // 2)
+                except OSError:
+                    continue
+                start = max(self.pos[which], frames - LIVE_SECS * SR)
+                raw = wav_tail(p, start)
+                if len(raw) >= SR:            # menos de 1 s nuevo: nada que valga un request
+                    base = start / SR
+                    self.segs += [(base + t, l, x, base + e)
+                                  for t, l, x, e in transcribe_channel(client, [raw], lbl)]
+                    self.pos[which] = start + len(raw)
+
+    def text(self):
+        """Los últimos LIVE_SECS como diálogo, sin el eco del micro (headset sin auriculares)."""
+        segs = drop_echo(self.segs, self.me)[0]
+        hasta = max((s[0] for s in segs), default=0)
+        return format_dialog([s for s in segs if s[0] >= hasta - LIVE_SECS])
+
+
+def live_question(live, project, q, st=None):
+    """La respuesta a una pregunta hecha mientras se graba: los últimos minutos de esta reunión
+    y las actas anteriores del MISMO proyecto que hablan de lo preguntado («¿qué dijimos en
+    enero?»). Va al chat de Groq si hay key: la cuota de Gemini (20 por día) es para las actas."""
+    st = st if st is not None else load_settings()
+    if not st.get("key"):
+        raise RuntimeError("Falta la API key de Groq (Configuración).")
+    live.update(Groq(api_key=st["key"], max_retries=2))
+    previas = []
+    words = [w for w in re.findall(r"\w+", q) if len(w) > 3]
+    for sid, _ in (related_index(words, {live.sid}) if project and words else []):
+        try:
+            o = load_session(sid)
+        except Exception:
+            continue
+        if o.get("project") == project and o.get("summary"):
+            previas.append(f"### {session_start(sid):%d/%m/%Y} · {o.get('name') or 'Sin título'}\n"
+                           f"{o['summary'][:1500]}")
+        if len(previas) == 3:
+            break
+    texto = "REUNIÓN EN CURSO (lo último que se dijo):\n" + (live.text() or "(todavía nada)")
+    if previas:
+        texto += "\n\nACTAS ANTERIORES DEL MISMO PROYECTO:\n" + "\n\n".join(previas)
+    elegido = st.get("chat_model") if es_de_groq(st.get("chat_model")) else ""
+    return ask_text(chat_client(dict(st, gemini_key="", chat_model=elegido)), texto, q)
 
 
 _TX_LOCK = threading.Lock()
@@ -1236,7 +2247,7 @@ def do_transcription(sid):
     # sí puede solaparse con el widget; lo que ya evitaba eso es el claim a 'pending'."""
     if _TX_LOCK.locked():
         _patch(sid, pid=os.getpid(), stage="En cola…")
-    with _TX_LOCK:
+    with _TX_LOCK, timed(f"transcribir {sid} (con acta y publicación)"):
         _do_transcription(sid)
 
 
@@ -1249,7 +2260,7 @@ def _do_transcription(sid):
         return log.info("sesión %s ya no está", sid)
     st = load_settings()
     chans = [chan_path(sid, "mic"), chan_path(sid, "loop")]
-    upd, warn = {}, [s.get("warn")]
+    upd, warn, echo = {}, [s.get("warn")], 0.0
     try:
         if not st.get("key"):
             raise RuntimeError("Falta la API key de Groq (Configuración).")
@@ -1277,15 +2288,18 @@ def _do_transcription(sid):
             log.info("%s: eco en el micro %.0f%%, aporte propio %.0f%%", sid, echo * 100,
                      aporte * 100)
             if echo > ECHO_DUP and aporte < ECHO_MIN:
-                # el micro no trae nada propio, solo restos del eco que se parecían poco:
-                # se queda el loopback entero y sin etiquetas, que es el audio de verdad.
-                # ponytail: esto tira también lo poco que sí dijiste (medido en la reunión de
-                # prueba: 59 de 7752 palabras, 5 frases entre 197 restos de 1 a 3 palabras).
-                # Si molesta, conservar acá los segmentos del micro con >=6 palabras: recupera
-                # esas frases a cambio de dejar entrar algún fragmento repetido.
-                segs = [(t, "", x, *e) for t, lbl, x, *e in segs if lbl != me]
+                # el micro casi no trae nada propio: se queda el loopback entero y sin
+                # etiquetas, que es el audio de verdad. Del micro sobreviven las frases de 6+
+                # palabras que no son eco: los restos de 1-3 palabras son ruido, pero tirarlas
+                # también se llevaba lo que dijo quien graba (WOW, 08/10: 10% del texto, ~350
+                # palabras). Sin etiqueta: con tanto eco, alguna puede ser eco mal transcrito.
+                segs = [(t, "", x, *e) for t, lbl, x, *e in segs
+                        if lbl != me or len(x.split()) >= 6]
                 warn.append("el micrófono captó el audio de la PC, así que no se pudieron "
                             "separar los hablantes (usá auriculares)")
+            segs = name_speakers(segs, s.get("speakers"), me,    # 5.4: «Los demás» -> quién
+                                 s.get("participants"))
+        upd["segments"], upd["asr"] = seg_dicts(segs), ASR
         upd["turns"] = dialog_turns(segs)      # con tiempo: la ventana sincroniza el audio
         upd["transcript"] = format_dialog(segs)   # plano: es lo que se indexa y lo que va a Groq
         # el nombre lo trae el acta (ver split_title); sin nada que resumir, no hay acta
@@ -1318,19 +2332,57 @@ def _do_transcription(sid):
         return
     # Éxito, o la borraron mientras se transcribía (alive None): en los dos casos los canales
     # crudos sobran, y el .wav de auditoría solo tiene sentido si la sesión sigue existiendo.
-    if alive and st.get("keep_audio"):
+    cerrar_audio(sid, chans, alive and st.get("keep_audio"))
+    if alive:
+        if st.get("screen_read"):
+            try:
+                ocr_events(sid)
+            except Exception:
+                log.exception("OCR de las capturas de %s", sid)
+        auto_summary(sid)
+        republish(sid)                # haya salido o no el acta: la fuente es la transcripción
+
+
+def cerrar_audio(sid, chans, keep):
+    """El .wav de auditoría (si keep) mezclando `chans`, y fuera todos los canales de la sesión
+    (CANALES). En modo diagnóstico no se borran: se renombran a `{sid}_mic.wav`, `_loop.wav` y
+    `_micaec.wav` para medir el eco después (plan-2026-10-22, E2). Sin el guion bajo adelante no
+    los ve _audio_huerfano ni el barrido.
+    # ponytail: el doble de disco por reunión; se borran a mano al apagar debug."""
+    guardar = log.isEnabledFor(logging.DEBUG) and os.path.exists(spath(sid))
+    if keep:
         try:                          # guardar el .wav nunca puede tumbar una transcripción buena
             write_mix(os.path.join(NOTAS, f"{sid}.wav"), chans)
         except Exception:
             log.exception("guardar el wav de %s", sid)
-            _patch(sid, warn=", ".join(x for x in (upd["warn"], "no se pudo guardar el audio") if x))
-    for p in chans:
+            _patch(sid, lambda s: s.update(warn=", ".join(
+                x for x in (s.get("warn"), "no se pudo guardar el audio") if x)))
+    for p in map(lambda w: chan_path(sid, w), CANALES):
+        if not os.path.exists(p):
+            continue
         try:
-            os.remove(p)
+            if guardar:
+                _replace(p, p.replace(f"_{sid}_", f"{sid}_"))
+            else:
+                os.remove(p)
         except OSError:               # otra corrida concurrente pudo borrarlo ya
             pass
-    if alive:
-        auto_summary(sid)
+
+
+GUARDANDO = "Guardando el audio…"
+
+
+def _audio_huerfano(s):
+    """Transcrita, sin nadie trabajándola, y con los canales crudos todavía en disco: el proceso
+    murió entre guardar la transcripción y mezclar el .wav (22/10: se cerró el widget justo ahí,
+    quedó un .wav de 0 bytes y 95 MB de canales que nadie borraba). Con stage puesto la está
+    resumiendo alguien, o es un acta huérfana: esa se retoma primero y al terminar cae acá.
+    La excepción es GUARDANDO con el pid muerto: murió también el que la rescataba. Solo esa:
+    con cualquier stage viejo se reclamaría un acta huérfana y, al dejar el stage vacío,
+    _acta_huerfana ya no la vería nunca."""
+    st = s.get("stage")
+    return (s.get("status") == "done" and (not st or (st == GUARDANDO and _stale(s)))
+            and any(os.path.exists(chan_path(s["id"], w)) for w in CANALES))
 
 
 def net_up(host="api.groq.com", port=443, timeout=2):
@@ -1357,6 +2409,116 @@ def retryable_sessions():
             yield s["id"]
 
 
+def _acta_huerfana(s):
+    """Transcrita, sin acta, y el proceso que la estaba resumiendo murió (se cerró el widget a
+    mitad del acta). retryable_sessions no la ve: ya no está en error y los canales se borraron."""
+    return (s.get("status") == "done" and not s.get("summary") and _stale(s)
+            and bool(s.get("transcript") or s.get("notes")))
+
+
+# P2 (10/11): Gemini da 503 por minutos y el acta caía en gpt-oss para siempre. Ahora la del
+# relevo queda marcada (acta_relevo) y el barrido la rehace con Gemini solo, a estas esperas
+# desde el acta o el último intento. Tres y se deja: los 20 requests por día son de todos.
+# ponytail: una por barrido; con muchas marcadas y Gemini caído todo el día se gastan hasta 3
+# intentos cada una. Si eso pasa, un tope por día.
+REHACER = (600, 1800, 7200)
+REHACIENDO = "Rehaciendo el acta con Gemini…"
+
+
+def marca_relevo(c):
+    """{modelo, n, t} si el acta la escribió Groq y el preferido era Gemini; si no, None.
+    Con un modelo de Groq elegido a propósito, gpt-oss no es provisorio: es la elección. Otro
+    Gemini de la cadena (Lite agotado, contestó el 3.5) tampoco: el acta ya es de Gemini."""
+    r = getattr(c, "respondio", None)
+    if r and es_de_groq(r) and not es_de_groq(getattr(c, "modelo", CHAT)):
+        return {"modelo": r, "n": 0, "t": time.time()}
+    return None
+
+
+def _acta_mejorable(s, now=None):
+    """Acta provisoria que toca rehacer. No si el usuario ya trabajó sobre ella: las acciones
+    tildadas son índices de esta acta, y la minuta cita lo que dice."""
+    r = s.get("acta_relevo") or {}
+    n = r.get("n", 0)
+    return (bool(r) and bool(s.get("summary")) and not s.get("done") and not s.get("minuta")
+            and (not s.get("stage") or _stale(s)) and n < len(REHACER)
+            and (now or time.time()) - r.get("t", 0) >= REHACER[n])
+
+
+def rehacer_acta(sid):
+    """El acta provisoria otra vez, con Gemini solo: si sigue sin poder, no se gasta Groq en
+    otra de gpt-oss. Queda la provisoria y se anota el intento. -> True si salió."""
+    s = load_session(sid) or {}
+    try:
+        c = chat_client()
+        if es_de_groq(c.modelo):      # sacaron la key de Gemini: ya no hay con qué mejorarla
+            _patch(sid, acta_relevo=None, stage=None)
+            return False
+        x = c                             # la cadena de Gemini sí, Groq al final no
+        while x.relevo is not None and not es_de_groq(x.relevo.modelo):
+            x = x.relevo
+        x.relevo = None
+        text = summarize_text(c, s.get("notes", ""), s.get("transcript", ""), None, cuando(s))
+    except Exception as e:
+        log.warning("acta de %s: Gemini sigue sin poder (%s)", sid, str(e)[:80])
+        r = dict(s.get("acta_relevo") or {})
+        r.update(n=r.get("n", 0) + 1, t=time.time())
+        _patch(sid, acta_relevo=r, stage=None)
+        return False
+    store_summary(sid, text)          # sin relevo: borra la marca
+    return True
+
+
+def auto_retry(owner=None):
+    """Sesiones que fallaron por red, o que quedaron a medias porque se cerró el proceso que las
+    transcribía: se reintentan solas. Corre en el widget y en la ventana, así que cerrar el
+    widget con transcripciones en curso no las deja paradas si la ventana sigue abierta. Los dos
+    reclaman con claim(): el que llega segundo ve la sesión ya 'pending' y no arranca.
+    owner: el widget, que cuenta el trabajo en su pill (jobs)."""
+    while True:
+        time.sleep(AUTO_RETRY)
+        try:
+            for sid in [s["id"] for s in iter_sessions() if _audio_huerfano(s)]:   # no pide red
+                if _patch(sid, lambda s: False if not _audio_huerfano(s)
+                          else s.update(pid=os.getpid(), stage=GUARDANDO)):
+                    log.info("termino el audio de %s", sid)
+                    try:      # write_mix salta los canales que no están
+                        cerrar_audio(sid, [chan_path(sid, "mic"), chan_path(sid, "loop")],
+                                     load_settings().get("keep_audio"))
+                    finally:
+                        set_stage(sid, "")
+            sids = list(retryable_sessions())
+            actas = [s["id"] for s in iter_sessions() if _acta_huerfana(s)]
+            if not (sids or actas or any(_acta_mejorable(s) for s in iter_sessions()))                     or not net_up():
+                continue
+            for sid in [s["id"] for s in iter_sessions() if _acta_mejorable(s)][:1]:
+                # una por barrido: si Gemini sigue caído, las demás esperan a la próxima
+                if _patch(sid, lambda s: False if not _acta_mejorable(s)
+                          else s.update(pid=os.getpid(), stage=REHACIENDO)):
+                    log.info("rehago con Gemini el acta provisoria de %s", sid)
+                    if rehacer_acta(sid):
+                        republish(sid)
+            for sid in actas:
+                # se reclama como una transcripción: el otro proceso ve el pid vivo y no entra
+                if _patch(sid, lambda s: False if not _acta_huerfana(s)
+                          else s.update(pid=os.getpid(), stage="Resumiendo…")):
+                    log.info("retomo el acta de %s", sid)
+                    auto_summary(sid)
+                    republish(sid)
+            for sid in sids:
+                if claim(sid):
+                    log.info("reintento automático de %s", sid)
+                    if owner:
+                        owner.jobs += 1       # el pill lo cuenta igual que una recién grabada
+                    try:
+                        do_transcription(sid)
+                    finally:
+                        if owner:
+                            owner.jobs -= 1   # el tick de _loop lo repinta
+        except Exception:
+            log.exception("reintento automático")
+
+
 def auto_summary(sid):
     """Resumir es lo primero que uno quiere ver al terminar, así que no espera un clic. Va
     aparte de la transcripción: que Groq falle acá no puede tirar una transcripción buena."""
@@ -1364,10 +2526,11 @@ def auto_summary(sid):
         s = load_session(sid)
         if s.get("summary") or not (s.get("transcript") or s.get("notes")):
             return set_stage(sid, "")
-        store_summary(sid, summarize_text(chat_client(),
-                                          s.get("notes", ""), s.get("transcript", ""),
+        log.debug("acta de %s: %d caracteres de transcripción", sid, len(s.get("transcript") or ""))
+        c = chat_client()
+        store_summary(sid, summarize_text(c, s.get("notes", ""), s.get("transcript", ""),
                                           lambda i, n: set_stage(sid, f"Resumiendo… {i}/{n}"),
-                                          cuando(s)))
+                                          cuando(s)), marca_relevo(c))
     except Exception as e:
         log.exception("resumen automático de %s", sid)
         # queda el botón para reintentar. Sin acta tampoco hay título: se pide aparte, que es
@@ -1382,20 +2545,324 @@ def auto_summary(sid):
         _patch(sid, stage=None, sum_error=humano(e), **kw)
 
 
-def store_summary(sid, text):
+def store_summary(sid, text, relevo=None):
     """Guarda un acta nueva. El título que trae va a la sesión solo si no tenía nombre: el que
     puso el usuario (o una corrida anterior) no se pisa. Las acciones tildadas eran índices del
-    acta vieja: con otra acta no significan nada."""
+    acta vieja: con otra acta no significan nada. relevo: marca_relevo() si es provisoria."""
     title, text = split_title(text)
+    temas, text = split_temas(text)
     def fn(s):
-        if title and not s.get("name"):
-            s["name"] = title
-    return _patch(sid, fn, summary=text, stage=None, sum_error=None, done=None)
+        if not s.get("name"):         # el de la ventana de la reunión, si el acta no trajo
+            s["name"] = title or s.get("meeting") or ""
+    return _patch(sid, fn, summary=text, temas=temas or None, stage=None, sum_error=None,
+                  done=None, acta_relevo=relevo)
+
+
+# ---------- la bóveda: Empresa/Proyecto/{sesiones,media,minutas,resumen,bugs} ----------
+INBOX = "_Bandeja"                 # sesiones sin proyecto: mismo árbol por dentro
+SUBDIRS = ("sesiones", "media", "minutas", "resumen", "bugs")
+
+
+def slug(name):
+    """'Reunión inicial: ADM' -> 'reunion-inicial-adm'. Para los nombres de archivo."""
+    import unicodedata
+    s = unicodedata.normalize("NFKD", name or "").encode("ascii", "ignore").decode().lower()
+    return re.sub(r"[^a-z0-9]+", "-", s).strip("-")[:40].strip("-") or "sin-titulo"
+
+
+def clean_project(p):
+    """'Empresa/Proyecto' sin lo que Windows no deja en un nombre de carpeta, sin espacios a los
+    lados ni puntos al final. Dos niveles de 40 caracteres como máximo: la ruta del .json.tmp de
+    una sesión no puede pasar de los 260 de Windows. '' = la Bandeja."""
+    parts = [re.sub(r'[\\/:*?"<>|]', "", x).strip()[:40].rstrip(". ")
+             for x in (p or "").split("/")]
+    return "/".join([x for x in parts if x and x != INBOX][:2])
+
+
+def list_projects():
+    """'Empresa/Proyecto' (o 'Empresa' a secas) de las carpetas con sesiones/, el último tocado
+    primero. La Bandeja no: es la ausencia de proyecto."""
+    out = []
+    if os.path.isdir(LIB):
+        for co in os.listdir(LIB):
+            dco = os.path.join(LIB, co)
+            if co.startswith(".") or co == INBOX or not os.path.isdir(dco):
+                continue
+            for rel, d in [(co, dco)] + [(f"{co}/{p}", os.path.join(dco, p)) for p in os.listdir(dco)
+                                         if p not in SUBDIRS and not p.startswith(".")]:
+                if os.path.isdir(os.path.join(d, "sesiones")):
+                    out.append((os.path.getmtime(d), rel))
+    return [p for _, p in sorted(out, reverse=True)]
+
+
+def active_project():
+    """Donde caen las sesiones nuevas: se elige en la bandeja ANTES de grabar ('' = Bandeja)."""
+    return load_settings().get("active_project") or ""
+
+
+def set_active_project(p):
+    st = load_settings()
+    st["active_project"] = clean_project(p)
+    save_settings(st)
+
+
+def _seg_at(segs, offset):
+    """Id del último segmento que empezó antes del evento, o None."""
+    if offset is None or not segs:
+        return None
+    i = bisect_right([g["start"] for g in segs], offset)
+    return segs[i - 1]["id"] if i else None
+
+
+def _next_code(d):
+    nums = [int(m.group(1)) for f in os.listdir(os.path.join(d, "sesiones"))
+            if (m := re.match(r"S(\d+)_", f))]
+    return f"S{max(nums, default=0) + 1:03d}"
+
+
+def _prune(d):
+    """Si al proyecto no le queda ni un archivo, se borra entero (y la empresa si se quedó sin
+    proyectos). Con algo adentro no se toca: resumen/ y bugs/ vacíos son parte del árbol."""
+    if not os.path.isdir(d) or any(f for _, _, f in os.walk(d)):
+        return
+    import shutil
+    shutil.rmtree(d, ignore_errors=True)
+    parent = os.path.dirname(d)
+    if os.path.abspath(parent) != os.path.abspath(LIB) and os.path.isdir(parent) \
+            and not os.listdir(parent):
+        os.rmdir(parent)
+
+
+def _segments_of(s):
+    """Los segmentos, o (sesiones de antes del 3a) los turnos haciendo de segmentos."""
+    return s.get("segments") or [{"id": i, "start": x.get("t", 0), "end": x.get("t", 0),
+                                  "speaker": x.get("who", ""), "text": x.get("text", "")}
+                                 for i, x in enumerate(s.get("turns") or [])]
+
+
+def _source_paths(rel, code, base):
+    d = os.path.join(LIB, rel)
+    return (os.path.join(d, "sesiones", base + ".json"), os.path.join(d, "minutas", base + ".md"),
+            os.path.join(d, "media", code))
+
+
+def publish(sid):
+    """Publica la sesión en LIB/<proyecto o _Bandeja>/: la fuente original
+    sesiones/S###_<fecha>_<slug>.json (transcripción, notas, eventos; nada generado por IA), las
+    capturas en media/S###/ y la minuta en minutas/. Se llama al terminar el acta y cada vez que
+    cambia algo que se publica (nombre, proyecto, notas, minuta, hablantes). Mover o renombrar
+    mueve los archivos; al cambiar de proyecto cambia el código. Todo bajo el mutex de _patch:
+    dos procesos calculando «el máximo S### más uno» a la vez sacarían el mismo código.
+    -> la sesión interna actualizada, o None si no hay nada que publicar."""
+    with _patch_lock(), timed(f"publicar {sid}"):
+        if not os.path.exists(spath(sid)):
+            return None
+        s = load_session(sid)
+        if s.get("status") != "done":
+            return None                       # sin transcripción no hay fuente
+        rel = clean_project(s.get("project")) or INBOX
+        d = os.path.join(LIB, rel)
+        for x in SUBDIRS:
+            os.makedirs(os.path.join(d, x), exist_ok=True)
+        old = s.get("lib") or {}
+        code = old["code"] if old.get("dir") == rel and old.get("code") else _next_code(d)
+        base = f"{code}_{s.get('date') or ''}_{slug(s.get('name'))}"
+        src, md, media = _source_paths(rel, code, base)
+        if old.get("base") and (old["dir"], old["base"]) != (rel, base):   # renombrar o mover
+            osrc, omd, _ = _source_paths(old["dir"], old["code"], old["base"])
+            for a, b in ((osrc, src), (omd, md)):
+                if os.path.exists(a):
+                    _replace(a, b)
+        # capturas: de donde estén (.app/ o la carpeta vieja) a media/S###/captura-NNN.webp.
+        # Las ya publicadas como .png se quedan .png: el resumen del proyecto las cita así
+        segs = _segments_of(s)
+        caps = [e for e in s.get("events") or [] if e.get("type") == "capture" and e.get("file")]
+        if caps:                              # sin capturas no hay carpeta media/S###
+            os.makedirs(media, exist_ok=True)
+        for n, e in enumerate(caps, 1):
+            cur = lib_path(e["file"])
+            nueva = e["file"].startswith(".app/") and cur.endswith(".png")
+            dst = os.path.join(media, f"captura-{n:03d}" +
+                               (".webp" if nueva else os.path.splitext(cur)[1] or ".png"))
+            if os.path.abspath(cur) != os.path.abspath(dst) and os.path.exists(cur):
+                if not (nueva and to_webp(cur, dst)):
+                    if nueva:                 # no se pudo convertir: se publica el .png
+                        dst = os.path.splitext(dst)[0] + ".png"
+                    _replace(cur, dst)
+            if os.path.exists(dst):
+                e["file"] = os.path.relpath(dst, LIB).replace("\\", "/")
+        if caps:
+            with open(os.path.join(media, "capturas.json"), "w", encoding="utf-8") as f:
+                json.dump([dict({"file": os.path.basename(e["file"]), "session_id": code,
+                                 "event_id": e["id"]},
+                                **({"description": e["ocr"][:300]} if e.get("ocr") else {}))
+                           for e in caps], f, ensure_ascii=False, indent=1)
+        if old.get("dir") and old["dir"] != rel:          # se movió de proyecto
+            om = _source_paths(old["dir"], old["code"], "")[2]
+            for p in (os.path.join(om, "capturas.json"), om):
+                try:
+                    os.remove(p) if p.endswith(".json") else os.rmdir(p)
+                except OSError:
+                    pass
+            _prune(os.path.join(LIB, old["dir"]))
+        if old.get("code") and old["code"] != code and s.get("minuta"):
+            # «Sesión: S001» y «S001/E003» son de esta sesión (el código es único en su
+            # proyecto): con el viejo, la minuta citaba un código que ya no es el suyo
+            s["minuta"] = re.sub(rf"\b{old['code']}\b", code, s["minuta"])
+        # Los archivos ya se movieron: el estado interno lo sabe YA. Si escribir la fuente falla,
+        # la próxima publicación sigue desde acá en vez de sacar otro código y dejar huérfanos.
+        s["lib"] = {"dir": rel, "code": code, "base": base}
+        store_session(s)
+        # la fuente: inmutable en lo que transcribió Whisper
+        pub = {"id": code, "app_id": sid, "date": s.get("date"),
+               "start_time": session_start(sid).astimezone().isoformat(timespec="seconds"),
+               "duration": s.get("dur"), "description": s.get("name") or "",
+               "tags": s.get("tags") or [],
+               "transcription": {**(s.get("asr") or ASR), "text": s.get("transcript") or "",
+                                 "segments": segs},
+               "notes": s.get("notes") or "",
+               "events": [dict(e, segment_id=_seg_at(segs, e.get("offset")),
+                               file=f"../media/{code}/{os.path.basename(e['file'])}"
+                               if e.get("file") else None)
+                          for e in s.get("events") or []]}
+        if os.path.exists(src):
+            try:
+                prev = load_json(src)["transcription"]
+                who = {g["id"]: g.get("speaker") for g in segs}
+                renames = set()
+                for g in prev.get("segments") or []:   # el hablante es una etiqueta del usuario
+                    nuevo = who.get(g["id"], g.get("speaker"))
+                    if g.get("speaker") and nuevo and nuevo != g["speaker"]:
+                        renames.add((g["speaker"], nuevo))
+                    g["speaker"] = nuevo
+                # y en el texto: si no, la fuente decía «Los demás: hola» con el segmento en
+                # «Acme», y otra instalación que la importa le pasaba al modelo el nombre viejo
+                for a, b in renames:
+                    prev["text"] = relabel(prev.get("text") or "", a, b)
+                pub["transcription"] = prev
+            except Exception:
+                log.warning("fuente ilegible, se reescribe: %s", src, exc_info=True)
+        tmp = src + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(pub, f, ensure_ascii=False, indent=1)
+        _replace(tmp, src)
+        if s.get("minuta"):
+            with open(md, "w", encoding="utf-8") as f:
+                f.write(minuta_md(s, code))
+        return s
+
+
+def relabel(text, old, new):
+    """El hablante `old` pasa a `new` en el texto plano («Los demás: hola» -> «Acme: hola»): solo
+    la etiqueta al principio de cada turno, nunca las palabras transcritas."""
+    return re.sub(r"(^|\n\n)" + re.escape(old) + ": ", lambda m: m.group(1) + new + ": ", text)
+
+
+def republish(sid):
+    """publish() que no tumba a quien la llama: publicar es un efecto, no el trabajo pedido."""
+    try:
+        return publish(sid)
+    except Exception:
+        log.exception("publicar %s", sid)
+
+
+def capturas_de(s):
+    """{"S001/E003": "S001/captura-003.png"} de una sesión publicada: lo que un .md puede citar."""
+    code = (s.get("lib") or {}).get("code")
+    return {f"{code}/{e['id']}": f"{code}/{os.path.basename(e['file'])}"
+            for e in s.get("events") or []
+            if code and e.get("type") == "capture" and e.get("file")}
+
+
+def con_capturas(text, files):
+    """Debajo de la primera línea que cita cada captura (S001/E003), su imagen, para que Obsidian
+    la muestre. La pone el código, no el modelo (que no sabe las rutas). Una vez por captura."""
+    out, vistas = [], set()
+    for line in sin_capturas(text).rstrip().splitlines():
+        out.append(line)
+        for ref in re.findall(r"\b(S\d+/E\d+)\b", line):
+            if ref in files and ref not in vistas:
+                vistas.add(ref)
+                out.append(f"![](../media/{files[ref]})")
+    return "\n".join(out) + "\n"
+
+
+def sin_capturas(text):
+    """El .md sin las líneas de imagen: así vuelve al modelo, que si no las copiaba y se duplicaban."""
+    return re.sub(r"(?m)^!\[\]\(\.\./media/[^)]*\)\n?", "", text)
+
+
+def minuta_md(s, code):
+    """La minuta tal como va a minutas/: solo texto. Cita las capturas (S001/E003) pero no las
+    muestra; las fotos van en el resumen del proyecto (pedido del usuario, 08/10)."""
+    return sin_capturas(s.get("minuta", "")).rstrip() + "\n"
+
+
+def unpublish(s):
+    """Borra lo publicado de una sesión: si no, import_library la resucita al abrir la ventana."""
+    lib = s.get("lib") or {}
+    if not lib.get("base"):
+        return
+    import shutil
+    src, md, media = _source_paths(lib["dir"], lib["code"], lib["base"])
+    for p in (src, md):
+        try:
+            os.remove(p)
+        except OSError:
+            pass
+    shutil.rmtree(media, ignore_errors=True)
+    _prune(os.path.join(LIB, lib["dir"]))
+
+
+def import_library():
+    """Portable: sesiones publicadas (copiadas de otra instalación) que no tienen estado interno
+    se vuelven a crear desde la fuente, con su minuta si está. El acta queda vacía: se pide con
+    el botón (1 request); sola quemaría la cuota al importar 50 sesiones. -> cuántas importó."""
+    n = 0
+    for root, dirs, files in os.walk(LIB):
+        dirs[:] = [x for x in dirs if not x.startswith(".")]
+        if os.path.basename(root) != "sesiones":
+            continue
+        rel = os.path.relpath(os.path.dirname(root), LIB).replace("\\", "/")
+        for f in files:
+            if not f.endswith(".json"):
+                continue
+            try:
+                src = load_json(os.path.join(root, f))
+                sid = src["app_id"]
+                if os.path.exists(spath(sid)):
+                    continue
+                code, base, tr = src["id"], f[:-5], src.get("transcription") or {}
+                segs = tr.get("segments") or []
+                t0 = datetime.datetime.fromisoformat(src["start_time"]) if src.get("start_time") \
+                    else session_start(sid)
+                md = os.path.join(LIB, rel, "minutas", base + ".md")
+                s = {"id": sid, "name": src.get("description") or "", "date": src.get("date"),
+                     "time": t0.strftime("%H:%M"), "dur": src.get("duration") or 0,
+                     "status": "done", "transcript": tr.get("text") or "", "segments": segs,
+                     "asr": {k: v for k, v in tr.items() if k not in ("text", "segments")},
+                     "turns": dialog_turns([(g["start"], g.get("speaker", ""), g["text"], g["end"])
+                                            for g in segs]),
+                     "notes": src.get("notes") or "", "summary": "", "chat": [],
+                     "tags": src.get("tags") or [], "project": "" if rel == INBOX else rel,
+                     "events": [dict({k: v for k, v in e.items() if k != "segment_id"},
+                                     file=f"{rel}/media/{code}/{os.path.basename(e['file'])}"
+                                     if e.get("file") else None)
+                                for e in src.get("events") or []],
+                     "lib": {"dir": rel, "code": code, "base": base}}
+                if os.path.exists(md):
+                    s["minuta"] = "\n".join(x for x in open(md, encoding="utf-8").read().splitlines()
+                                            if not x.startswith("![](")).strip()
+                store_session(s)
+                n += 1
+            except Exception:
+                log.warning("no se pudo importar %s", f, exc_info=True)
+    return n
 
 
 # ---------- servidor de medios de notas/ (solo en el proceso de la ventana) ----------
 MEDIA_BASE = ""        # "http://127.0.0.1:<puerto>/<token>/" — lo pone window_main()
-MIMES = {".wav": "audio/wav", ".png": "image/png"}
+MIMES = {".wav": "audio/wav", ".png": "image/png", ".webp": "image/webp"}
 
 
 def byte_range(header, size):
@@ -1435,14 +2902,14 @@ def start_media_server():
             pass                  # el .exe no tiene consola; lo que importa ya va al log de la app
 
         def _resolve(self):
-            """Ruta pedida -> archivo real, o None. Solo archivos que estén DIRECTAMENTE en
-            notas/: descarta el token que no coincide, los .., las subcarpetas y las absolutas."""
-            parts = self.path.lstrip("/").split("?")[0].split("/")
-            if len(parts) != 2 or not secrets.compare_digest(   # .encode: la URL puede no ser ASCII
-                    parts[0].encode("utf-8", "replace"), token.encode()):
-                return None
-            p = os.path.join(NOTAS, unquote(parts[1]))
-            if os.path.dirname(os.path.abspath(p)) != os.path.abspath(NOTAS):
+            """Ruta pedida -> archivo real, o None. Solo audio e imágenes que estén dentro de
+            notas/ (LIB): descarta el token que no coincide, los .., las absolutas y cualquier
+            otra extensión (un settings.json o un JSON de sesión no se sirven)."""
+            tok, _, rel = self.path.lstrip("/").split("?")[0].partition("/")
+            if not secrets.compare_digest(tok.encode("utf-8", "replace"), token.encode()):
+                return None                 # .encode: la URL puede no ser ASCII
+            p = os.path.abspath(os.path.join(LIB, unquote(rel)))
+            if (not in_lib(p) or os.path.splitext(p)[1].lower() not in MIMES):
                 return None
             return p if os.path.isfile(p) else None
 
@@ -1488,12 +2955,26 @@ def start_media_server():
     return f"http://127.0.0.1:{srv.server_port}/{token}/"
 
 
+def lib_path(rel):
+    """Ruta relativa a notas/ (con /, como va en los JSON) -> ruta del sistema."""
+    return os.path.normpath(os.path.join(LIB, rel))
+
+
+def in_lib(p):
+    """¿p está dentro de notas/? Lo único que la ventana puede servir o abrir."""
+    try:
+        return os.path.commonpath([os.path.abspath(p), os.path.abspath(LIB)]) == \
+            os.path.abspath(LIB)
+    except ValueError:              # otra unidad
+        return False
+
+
 def media_url(path):
     """URL para un archivo de notas/, o "" si no hay servidor (proceso del widget) o no existe."""
     from urllib.parse import quote
-    if not MEDIA_BASE or not path or not os.path.exists(path):
+    if not MEDIA_BASE or not path or not os.path.exists(path) or not in_lib(path):
         return ""
-    return MEDIA_BASE + quote(os.path.basename(path))
+    return MEDIA_BASE + quote(os.path.relpath(path, LIB).replace("\\", "/"))
 
 
 # ---------- procesos: liveness y una sola instancia de cada uno ----------
@@ -1632,6 +3113,41 @@ def launch_window(action=""):
     launch("--window")
 
 
+def startup_lnk():
+    """El acceso de la carpeta Inicio: el mismo que crea el instalador ({userstartup})."""
+    return os.path.join(os.environ.get("APPDATA", ""), "Microsoft", "Windows", "Start Menu",
+                        "Programs", "Startup", "TakeMyNotes.lnk")
+
+
+def make_lnk(*where):
+    """Accesos directos a la app en carpetas especiales de Windows ('Desktop', 'Startup'): el
+    Escritorio puede estar en OneDrive, por eso GetFolderPath. PowerShell + WScript.Shell: sin
+    dependencias."""
+    q = lambda s: s.replace("'", "''")
+    args = "" if getattr(sys, "frozen", False) else f'"{os.path.abspath(__file__)}"'
+    ps = "$w=New-Object -COM WScript.Shell;" + "".join(
+        f"$s=$w.CreateShortcut([Environment]::GetFolderPath('{d}')+'\\TakeMyNotes.lnk');"
+        f"$s.TargetPath='{q(sys.executable)}';$s.Arguments='{q(args)}';"
+        f"$s.WorkingDirectory='{q(BASE)}';$s.Save();" for d in where)
+    subprocess.run(["powershell", "-NoProfile", "-c", ps], creationflags=0x08000000, timeout=60)
+
+
+def portable_first_run():
+    """El instalador ofrece los accesos del Escritorio y de Inicio; el portable los crea solo la
+    primera vez. Portable = sin unins000.exe al lado. La marca va en settings.json: el .lnk no
+    sirve, porque si lo quitas en Configuración volvería a aparecer al arrancar."""
+    st = load_settings()
+    if (not getattr(sys, "frozen", False) or st.get("portable_lnk")
+            or os.path.exists(os.path.join(BASE, "unins000.exe"))):
+        return
+    try:
+        make_lnk("Desktop", "Startup")
+    except Exception:
+        log.warning("no se pudieron crear los accesos directos", exc_info=True)
+    st["portable_lnk"] = True
+    save_settings(st)
+
+
 # ---------- WIDGET nativo (Tkinter, transparente) ----------
 KEYCOLOR = "#0b0c0e"   # color-llave: se vuelve transparente
 LIGHT = {"pill": "#f5f5f7", "edge": "#d2d2d7", "ink": "#1d1d1f", "dim": "#7a7a7a",
@@ -1640,8 +3156,11 @@ DARK = {"pill": "#000000", "edge": "#2e2e2e", "ink": "#f5f5f7", "dim": "#a1a1a6"
         "icon": "#e5e5ea", "warn": "#ff9f0a"}
 NOSIGNAL = 60             # s grabando sin voz en un canal desde el arranque => avisar en vivo
 HOTKEY = (0x0002 | 0x0004 | 0x4000, ord("R"))   # Ctrl+Shift+R (MOD_CONTROL|SHIFT|NOREPEAT)
+HOTKEY_ASK = (0x0002 | 0x0001 | 0x4000, ord("P"))  # Ctrl+Alt+P: pregunta en vivo (5.5). Ctrl+Shift+P
+#                                                 no: es la paleta de VS Code y la ventana privada
 TIPS = {"rec": "Grabar / detener (Ctrl+Shift+R)", "mic": "Cortar mi micrófono",
         "shot": "Captura de pantalla", "pause": "Pausar", "note": "Notas de la sesión",
+        "ask": "Preguntar sobre lo que se dijo (Ctrl+Alt+P)",
         "gear": "Configuración", "expand": "Abrir la ventana", "quit": "Cerrar",
         "lvl": "Nivel: micrófono · audio de la PC"}
 
@@ -1655,6 +3174,40 @@ def work_area():
     r = wintypes.RECT()
     ctypes.windll.user32.SystemParametersInfoW(0x0030, 0, ctypes.byref(r), 0)   # SPI_GETWORKAREA
     return r.left, r.top, r.right, r.bottom
+
+
+def screen_area():
+    """El área donde va el notch: la de trabajo (sin la barra de tareas), salvo que la app de
+    adelante esté en pantalla completa. Ahí la barra no se ve y el notch quedaba flotando a su
+    altura, tapando el video o la presentación: se apoya en el borde real de la pantalla.
+    # ponytail: solo el monitor principal, igual que work_area()."""
+    u = ctypes.windll.user32
+    sw, sh, h = u.GetSystemMetrics(0), u.GetSystemMetrics(1), u.GetForegroundWindow()
+    if h:
+        cls = ctypes.create_unicode_buffer(64)
+        u.GetClassNameW(h, cls, 64)
+        r = wintypes.RECT()
+        # el escritorio (Progman/WorkerW) también mide la pantalla entera y no es pantalla completa
+        if (cls.value not in ("Progman", "WorkerW", "Shell_TrayWnd", "TkTopLevel")
+                and u.GetWindowRect(h, ctypes.byref(r))
+                and r.left <= 0 and r.top <= 0 and r.right >= sw and r.bottom >= sh):
+            return 0, 0, sw, sh
+    return work_area()
+
+
+WDA_EXCLUDEFROMCAPTURE = 0x11
+
+
+def hide_from_capture(win):
+    """Que la ventana no salga al compartir pantalla ni en grabaciones (Windows 10 2004+). Se
+    ve igual en el monitor propio. El HWND real del toplevel es el padre del que da Tk."""
+    try:
+        win.update_idletasks()
+        hwnd = ctypes.windll.user32.GetParent(win.winfo_id())
+        if not ctypes.windll.user32.SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE):
+            log.warning("SetWindowDisplayAffinity falló: el widget se ve al compartir pantalla")
+    except Exception:
+        log.warning("no se pudo ocultar de capturas", exc_info=True)
 
 
 def in_pill(x, y, w, h, r):
@@ -1688,26 +3241,103 @@ def dark_mode(theme):
         return False
 
 
+@lru_cache(maxsize=256)
+def widget_icon(name, color, size=24, dpi_scale=1.0):
+    """Los íconos del widget (17/12, hechos con Codex): trazo redondeado de 1,7 px sobre una
+    grilla de 24, dibujados a 4× con Pillow y reducidos con LANCZOS. El Canvas de Tk no suaviza
+    óvalos ni líneas, y los glifos ✎ ⚙ ⤡ ✕ dependían de la fuente: por eso se veían toscos.
+    Tk trabaja en píxeles lógicos; Windows escala el widget según los DPI del monitor."""
+    from PIL import Image, ImageDraw
+    import math
+    n = max(1, round(size * dpi_scale))
+    k = n * 4 / 24
+    im = Image.new("RGBA", (n*4, n*4))
+    d = ImageDraw.Draw(im)
+    w = max(1, round(1.7*k))
+
+    def line(points):
+        pts = [(round(x*k), round(y*k)) for x, y in points]
+        d.line(pts, fill=color, width=w, joint="curve")
+        for x, y in pts:
+            d.ellipse((x-w/2, y-w/2, x+w/2, y+w/2), fill=color)
+
+    def arc(box, start=0, end=360):
+        a, b, c, e = box
+        line([((a+c)/2+(c-a)/2*math.cos(math.radians(t)),
+               (b+e)/2+(e-b)/2*math.sin(math.radians(t)))
+              for t in range(start, end+1, 5)])
+
+    def rect(box, radius=2, fill=None, ink=color):
+        d.rounded_rectangle(tuple(round(v*k) for v in box), radius=round(radius*k),
+                            fill=fill, outline=ink, width=w)
+
+    if name in ("mic", "mic_off"):
+        rect((9, 3, 15, 14), 3)
+        arc((6, 7, 18, 18), 0, 180)
+        line([(12, 18), (12, 21)]); line([(9, 21), (15, 21)])
+        if name == "mic_off":
+            line([(3, 21), (21, 3)])
+    elif name == "shot":
+        line([(4, 8), (8, 8), (10, 5), (14, 5), (16, 8), (20, 8),
+              (21, 9), (21, 19), (20, 20), (4, 20), (3, 19), (3, 9), (4, 8)])
+        arc((8, 10, 16, 18))
+    elif name == "pause":
+        rect((6, 5, 9, 19), 1, color); rect((15, 5, 18, 19), 1, color)
+    elif name == "play":
+        line([(8, 5), (19, 12), (8, 19), (8, 5)])
+    elif name == "ask":                   # globo de diálogo con un «?»
+        rect((3, 4, 21, 17), 4)
+        line([(8, 17), (7, 21), (12, 17)])
+        line([(10, 9), (10.6, 7.6), (12, 7.1), (13.4, 7.6), (14, 9), (12, 11), (12, 12.4)])
+        line([(12, 14.6), (12, 14.7)])
+    elif name == "note":
+        line([(14, 4), (5, 4), (4, 5), (4, 19), (5, 20), (19, 20), (20, 19), (20, 14)])
+        line([(10, 14), (11, 10), (18, 3), (21, 6), (14, 13), (10, 14)])
+    elif name == "gear":
+        pts = []
+        for i in range(48):
+            a = math.radians(i*7.5)
+            r = 9 if i % 8 in (0, 1, 6, 7) else 7
+            pts.append((12+r*math.cos(a), 12+r*math.sin(a)))
+        line(pts+[pts[0]]); arc((9, 9, 15, 15))
+    elif name == "expand":
+        for v in (-1, 1):
+            line([(12+3*v, 12+9*v), (12+9*v, 12+9*v), (12+9*v, 12+3*v)])
+            line([(12+2*v, 12+2*v), (12+9*v, 12+9*v)])
+    elif name == "quit":
+        line([(6, 6), (18, 18)]); line([(18, 6), (6, 18)])
+    elif name in ("record", "stop"):
+        d.ellipse((0, 0, n*4-1, n*4-1), fill=color)
+        if name == "stop":
+            rect((8, 8, 16, 16), 1, "white", "white")
+        else:
+            d.ellipse(tuple(round(v*k) for v in (8, 8, 16, 16)), fill="white")
+    else:
+        raise ValueError(f"Unknown widget icon: {name}")
+    return im.resize((n, n), Image.Resampling.LANCZOS)
+
+
 class Widget:
     """Pill flotante. Distribución fija a propósito: los botones de sesión (micro, cámara, pausa)
     se dibujan SIEMPRE y solo se apagan cuando no se está grabando. Antes aparecían y
     desaparecían, y el pill quedaba con un hueco de 78 px que se veía disparejo."""
-    W, H, R = 400, 54, 20               # R: radio de las esquinas de abajo, lo usa in_pill()
+    W, H, R = 426, 54, 20               # R: radio de las esquinas de abajo, lo usa in_pill()
     EAR = 12                            # radio de la oreja cóncava a cada lado, fuera del cuerpo
     TAB_W, TAB_H = 79, 10               # plegado: la pestañita (codenotch: #rest)
     ANIM = 360                          # ms del plegado/desplegado
     PEEK = 2500                         # ms que queda abierto solo cuando hay algo nuevo
     FOLD_DELAY = 700                    # ms sin el mouse encima antes de plegarse
 
-    NEEDS_REC = ("mic", "shot", "pause")    # inertes sin grabación en curso (ver _hit)
+    NEEDS_REC = ("mic", "shot", "pause", "ask")    # inertes sin grabación en curso (ver _hit)
     # x de cada control. Un solo sitio: el dibujo y los tests salen de acá, y selftest verifica
     # que ningún halo se pise con otro ni se salga del pill redondeado.
     GRIP, DOT, CLOCK = 18, 34, 46
     LVL = 116                           # barritas de nivel (micro, PC), a la derecha del reloj
-    MIC, SHOT, PAUSE = 162, 188, 214    # controles de la sesión
-    SEP = 234                           # separador, centrado entre los dos grupos de halos
-    NOTE, GEAR, EXPAND = 254, 280, 306  # controles de la app
-    REC, QUIT = 340, 376
+    MIC, SHOT, PAUSE, ASK = 162, 188, 214, 240   # controles de la sesión. ASK (17/12, P7): el
+                                        # Ctrl+Alt+P sin acordarse del atajo; el pill creció 26 px
+    SEP = 260                           # separador, centrado entre los dos grupos de halos
+    NOTE, GEAR, EXPAND = 280, 306, 332  # controles de la app
+    REC, QUIT = 366, 402
     HALO, RECR = 13, 15                 # radios: halo de un botón chico, y el círculo de grabar
     # En los lados el notch es vertical (54 de ancho): los controles van en columna en las
     # mismas posiciones, pero el reloj, las barritas y el estado se apilan en vez de ir en fila.
@@ -1728,6 +3358,7 @@ class Widget:
         self.c = tk.Canvas(self.root, bg=KEYCOLOR, highlightthickness=0)
         self.c.pack()
         self.edge = None              # borde de la pantalla: lo lee _read_theme de settings.json
+        self._area, self._ticks = None, 0
         self._open = 0.0              # 0 plegado … 1 abierto (fracción, para la animación)
         self._anim = None             # job de after() de la animación en curso
         self._fold_job = None         # job de after() que va a plegar
@@ -1735,8 +3366,10 @@ class Widget:
         self._news = None             # lo último que hubo que mostrar: si cambia, _peek()
         self.recording = False
         self.rec = self.rec_id = None
+        self._ndev = 0                # dispositivos de audio ya vistos (ver _dev_change)
         self.t0 = 0
         self.pause_t0 = 0             # instante en que se pausó (0 = grabando normal)
+        self.events = []              # capturas de la grabación en curso, con su momento
         self.jobs = 0                 # transcripciones en curso o en cola en este proceso
         self._dragging = False        # arrastrando: no se repinta (ver _loop)
         self.label = self.idle = ""
@@ -1746,14 +3379,38 @@ class Widget:
         self._shown = None            # lo último dibujado, para repintar solo si cambió
         self._pressed = None          # tag apretado: se dibuja hundido hasta que suelten
         self._hot = False             # se apretó el atajo global (lo levanta otro hilo)
+        self._hot_ask = False         # Ctrl+Alt+P: abrir «Pregunta…» (5.5)
+        self.live = None              # LiveTranscript de la grabación en curso
+        self.ask_win = self.ask_box = self.ask_out = None
+        self._ask_reply = None        # la respuesta que dejó el hilo; la escribe _loop
+        self._tray_ask = None         # pedido del icono de la bandeja (lo deja su hilo)
+        self._tray_rec = None         # recording que muestra el menú de la bandeja (ver _loop)
+        self._active = None           # proyecto activo (settings.json), lo lee _read_theme
+        self.rec_project = ""         # el proyecto activo cuando se apretó grabar
+        self.mon = None               # Recorder sin WAV que escucha sin grabar (ver _monitor)
+        self._ask_on = True           # «Avisarme si detecto una reunión sin grabar»
+        self._hist = __import__("collections").deque()   # (t, voz micro, voz PC) del monitor
+        self._asked = 0               # cuándo se preguntó «¿grabo?» por última vez
+        self._screen = False          # «Leer la pantalla de la reunión» (settings.json)
+        self._ticks = 0
+        self._meeting = None          # la reunión abierta que ya se vio (para avisar una vez)
+        self.rec_meeting = ""         # nombre de la reunión que se estaba grabando
+        self.rec_people = __import__("collections").Counter()   # nombre -> muestras donde salió
+        self.rec_samples = 0
+        self._sampling = False
+        self._probed = False          # ya se corrió la sonda de UIA en esta grabación (5.0)
+        self.rec_speakers = []        # [(offset, nombre)] cada vez que cambia quién habla (5.3)
         self._tip = self._tip_tag = self._tip_job = None
+        self._hov, self._hover_k, self._hover_job = None, 0, None   # animación al pasar el mouse
         self._read_theme()
         self._draw()
+        hide_from_capture(self.root)
         self._btn("rec", self.toggle)
         self._btn("pause", self._pause)
         self._btn("mic", self._mute)
         self._btn("shot", self._shot)
         self._btn("keep", self._keep)
+        self._btn("ask", self._open_ask)
         self._btn("note", self._open_notes)
         self._btn("gear", lambda: launch_window("settings"))
         self._btn("expand", launch_window)
@@ -1765,9 +3422,15 @@ class Widget:
         self.root.bind("<ButtonRelease-1>", self._drop)
         self.c.bind("<Motion>", self._motion)
         self.c.bind("<Enter>", lambda e: self._unfold())
-        self.c.bind("<Leave>", lambda e: self._set_tip(None))
-        threading.Thread(target=self._auto_retry, daemon=True).start()
+        self.c.bind("<Leave>", lambda e: (self._set_tip(None), self._set_hover(None)))
+        threading.Thread(target=auto_retry, args=(self,), daemon=True).start()
         threading.Thread(target=self._hotkey, daemon=True).start()
+        self.tray = self._tray()
+        if self.tray:
+            threading.Thread(target=self.tray.run, daemon=True).start()
+        # soundcard tarda ~1 s en importarse: dentro de _cap ese segundo faltaría al principio
+        # del WAV de la primera grabación y los minutos quedarían corridos
+        threading.Thread(target=lambda: __import__("soundcard"), daemon=True).start()
         self._loop()                  # el primer tick hace _peek(): se ve que arrancó
         self._hover()
 
@@ -1779,12 +3442,148 @@ class Widget:
         # ponytail: atajo fijo. Si otra app lo tiene tomado, no hay atajo (queda en el log);
         # hacerlo configurable cuando alguien lo pida."""
         u = ctypes.windll.user32
-        if not u.RegisterHotKey(None, 1, HOTKEY[0], HOTKEY[1]):
-            return log.warning("el atajo global ya lo usa otra app")
+        ok = [u.RegisterHotKey(None, i, *k) for i, k in ((1, HOTKEY), (2, HOTKEY_ASK))]
+        for k, bien in zip(("Ctrl+Shift+R", "Ctrl+Alt+P"), ok):
+            if not bien:
+                log.warning("el atajo global %s ya lo usa otra app", k)
+        if not any(ok):
+            return
         msg = wintypes.MSG()
         while u.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
-            if msg.message == 0x0312:                           # WM_HOTKEY
-                self._hot = True
+            if msg.message == 0x0312:                           # WM_HOTKEY; wParam = cuál
+                if msg.wParam == 2:
+                    self._hot_ask = True
+                else:
+                    self._hot = True
+
+    # --- bandeja ---
+    def _tray(self):
+        """Icono en la bandeja: el widget no tiene botón en la barra de tareas (overrideredirect)
+        y sin esto no hay de dónde abrirlo si se escondió. Los clics llegan en el hilo de pystray:
+        solo dejan un pedido, lo atiende _loop."""
+        try:
+            import pystray
+            from PIL import Image
+        except Exception:
+            log.warning("sin icono en la bandeja", exc_info=True)
+            return None
+        ask = lambda a: (lambda *_: setattr(self, "_tray_ask", a))
+        projs = lambda: [pystray.MenuItem(p or "Bandeja", ask(("proj", p)), radio=True,
+                                          checked=lambda _, p=p: self._active == p)
+                         for p in [""] + list_projects()[:8]]
+        menu = pystray.Menu(
+            pystray.MenuItem("Mostrar / ocultar", ask("vis"), default=True),   # clic izquierdo
+            pystray.MenuItem(lambda _: "Detener" if self.recording else "Grabar", ask("rec")),
+            # se elige ANTES de grabar; cambiarlo a mitad no mueve la sesión en curso
+            pystray.MenuItem("Proyecto activo", pystray.Menu(projs)),
+            pystray.MenuItem("Preguntar… (Ctrl+Alt+P)", ask("ask")),
+            pystray.MenuItem("Abrir sesiones", lambda *_: launch_window()),
+            pystray.MenuItem("Salir", ask("quit")))
+        return pystray.Icon("TakeMyNotes", Image.open(res("ui/icon.ico")), "TakeMyNotes", menu)
+
+    def _tray_tick(self):
+        """Atiende el pedido de la bandeja, y le avisa si cambió grabar/detener: pystray arma el
+        menú una vez y lo guarda, así que el texto no se entera solo (el atajo, el botón)."""
+        a, self._tray_ask = self._tray_ask, None
+        if a == "vis":
+            self.root.withdraw() if self.root.winfo_viewable() else self._show()
+        elif a == "rec":
+            self.toggle()
+        elif a == "ask":
+            self._open_ask()
+        elif a == "quit":
+            self._quit()
+        elif isinstance(a, tuple) and a[0] == "proj":
+            set_active_project(a[1])
+            self._active = a[1]
+            if self.tray:
+                self.tray.update_menu()   # pystray guarda el menú armado: la marca no se mueve sola
+        if self.tray and self._tray_rec != self.recording:
+            self._tray_rec = self.recording
+            self.tray.title = (f"TakeMyNotes · grabando · {self.rec_project or 'Bandeja'}"
+                               if self.recording else "TakeMyNotes")
+            self.tray.update_menu()       # también trae los proyectos nuevos
+
+    # --- «¿grabo?» (punto 9b) ---
+    def _monitor(self, on):
+        """Escucha sin grabar para avisar si hay una reunión. Reusa Recorder sin WAV: hereda el
+        seguir al dispositivo por defecto. Mientras se graba no: ahí manda el de la sesión. El
+        micro queda abierto (Windows muestra «micrófono en uso»): por eso se puede apagar."""
+        if on and not self.mon:
+            self.mon = Recorder(None, None)
+            self.mon.start()
+            self._hist.clear()
+        elif not on and self.mon:
+            self.mon.stop_evt.set()       # sin join: no trabar el clic de grabar
+            self.mon = None
+
+    def _screen_tick(self):
+        """Cada 5 s, con la opción de leer la pantalla: si se abrió una reunión y no se está
+        grabando, el «¿grabo?» sale apenas empieza, sin esperar 20 s de voz (F4.1)."""
+        self._ticks += 1
+        if not self._screen or self._ticks % 10:
+            return
+        m = meeting_now()
+        # 5.1: el nombre se sigue mirando mientras se graba. Teams arranca en la antesala
+        # («Unión a la reunión») y el nombre real llega al entrar
+        if m and self.recording and m[1] and (not generic_meeting(m[1])
+                                             or generic_meeting(self.rec_meeting)):
+            self.rec_meeting = m[1]
+        if m and self.recording and not self._probed and self._elapsed() >= 60 \
+                and log.isEnabledFor(logging.DEBUG):
+            self._probed = True                # 5.0: una sonda de UIA por grabación
+            threading.Thread(target=uia_probe, args=(m[0],), daemon=True).start()
+        if m and self.recording and self._ticks % 120 == 0 and not self._sampling:
+            self._sampling = True             # una muestra de quiénes están cada 60 s (F4.4)
+            threading.Thread(target=self._people, args=(m[0],), daemon=True).start()
+        if m and not self._meeting and not self.recording \
+                and time.time() - self._asked > ASK_AGAIN:
+            self._asked = time.time()
+            self._flash(ASK_MSG, 8000)
+            if self.tray:
+                self.tray.title = "TakeMyNotes · ¿grabo? · " + (m[1] or "reunión")
+        if (m and m[1]) != (self._meeting and self._meeting[1]):
+            log.debug("reunión en pantalla: %r", m[1] if m else None)
+        self._meeting = m
+
+    def _people(self, hwnd):
+        """OCR de la ventana de la reunión: los nombres de los mosaicos. La imagen se borra al
+        leerla; queda solo el texto. En un hilo: el OCR tarda ~2 s."""
+        p = os.path.join(NOTAS, f"_people_{os.getpid()}.png")
+        try:
+            grab_png(p, hwnd)
+            gente = set(names_in(ocr_png(p)))
+            self.rec_people.update(gente)
+            self.rec_samples += 1
+            log.debug("participantes en pantalla (muestra %d): %s", self.rec_samples,
+                      ", ".join(sorted(gente)) or "ninguno")
+        except Exception:
+            log.warning("participantes por OCR", exc_info=True)
+        finally:
+            self._sampling = False
+            try:
+                os.remove(p)
+            except OSError:
+                pass
+
+    def _ask_tick(self):
+        """Voz de los últimos ASK_WINDOW s: si parece reunión, pregunta (una vez cada ASK_AGAIN)."""
+        m, now, h = self.mon, time.time(), self._hist
+        h.append((now, m.mic_voice, m.loop_voice))
+        while now - h[0][0] > ASK_WINDOW:
+            h.popleft()
+        k = BLOCK / SR
+        if now - self._asked > ASK_AGAIN and meeting_hint((m.mic_voice - h[0][1]) * k,
+                                                           (m.loop_voice - h[0][2]) * k):
+            self._asked = now
+            self._flash(ASK_MSG, 8000)    # el label nuevo abre el notch (ver news en _loop)
+            if self.tray:
+                self.tray.title = "TakeMyNotes · ¿grabo?"
+
+    def _show(self):
+        self.root.deiconify()
+        self.root.attributes("-topmost", True)
+        self._place()
 
     # --- tooltips ---
     def _tip_at(self, a, d):
@@ -1796,7 +3595,7 @@ class Widget:
         if abs(a - self.REC) <= self.RECR:
             return "rec"
         if 14 <= d <= 40:
-            for tag in ("mic", "shot", "pause", "note", "gear", "expand", "quit"):
+            for tag in ("mic", "shot", "pause", "ask", "note", "gear", "expand", "quit"):
                 if abs(a - getattr(self, tag.upper())) <= self.HALO:
                     return tag
         lvl = self._ax("lvl")
@@ -1805,7 +3604,32 @@ class Widget:
         return None
 
     def _motion(self, e):
-        self._set_tip(self._tip_at(*self._from(e.x, e.y)))
+        tag = self._tip_at(*self._from(e.x, e.y))
+        self._set_tip(tag)
+        self._set_hover(tag)
+
+    # 17/12: al pasar el mouse, el halo crece y el ícono sube un poco, en HOVER_STEPS cuadros.
+    # Solo transforma lo que ya se dibuja; _draw borra y repinta todo, así que cada cuadro es un
+    # _draw (unos 40 items: barato) y no hay estado que deshacer.
+    HOVER_STEPS, HOVER_MS = 4, 28
+
+    def _set_hover(self, tag):
+        if tag == "lvl" or tag in self.NEEDS_REC and not self.recording:
+            tag = None                    # las barritas y los apagados no se animan
+        if tag == self._hov:
+            return
+        self._hov, self._hover_k = tag, 0
+        if self._hover_job:
+            self.root.after_cancel(self._hover_job)
+            self._hover_job = None
+        self._hover_step()
+
+    def _hover_step(self):
+        self._hover_job = None
+        self._draw()
+        if self._hov and self._hover_k < self.HOVER_STEPS:
+            self._hover_k += 1
+            self._hover_job = self.root.after(self.HOVER_MS, self._hover_step)
 
     def _set_tip(self, tag):
         """Cambia el tooltip pendiente o visible. Aparece a los 600 ms de quedarse encima."""
@@ -1823,6 +3647,8 @@ class Widget:
     def _show_tip(self):
         tk, p, tag = self.tk, self._pal, self._tip_tag
         self._tip_job = None
+        if not tag:                       # el temporizador sobrevivió a un _set_tip(None)
+            return
         w = self._tip = tk.Toplevel(self.root)
         w.overrideredirect(True)
         w.attributes("-topmost", True)
@@ -1831,6 +3657,7 @@ class Widget:
         w.update_idletasks()
         x, y = self._beside(self._ax(tag), w.winfo_reqwidth(), w.winfo_reqheight(), 4)
         w.geometry(f"+{x}+{y}")
+        hide_from_capture(w)
 
     # --- botones ---
     def _btn(self, tag, fn):
@@ -1871,7 +3698,14 @@ class Widget:
             return
         self._st_mtime = mt
         st = load_settings()
-        self._pal = DARK if dark_mode(st.get("theme", "auto")) else LIGHT
+        self._pal = DARK if dark_mode(st.get("theme", "dark")) else LIGHT
+        self._ask_on = st.get("ask_record", True)
+        self._screen = bool(st.get("screen_read"))
+        apply_debug(st)
+        if st.get("active_project", "") != self._active:
+            self._active = st.get("active_project", "")
+            if getattr(self, "tray", None):
+                self.tray.update_menu()
         edge = st.get("edge") if st.get("edge") in EDGES else "top"
         if edge != self.edge:
             self.edge = edge
@@ -1886,11 +3720,17 @@ class Widget:
         n = self.W + 2 * self.EAR
         return (self.H, n) if self._vertical() else (n, self.H)
 
-    def _place(self):
-        """Al centro del borde elegido, dentro del área de trabajo (sin la barra de tareas)."""
-        (w, h), (l, t, r, b), E = self._size(), work_area(), self.EAR
+    def _place(self, keep=False):
+        """Al centro del borde elegido, dentro del área de trabajo (sin la barra de tareas).
+        keep: se reacomoda sin perder dónde lo dejó el usuario a lo largo del borde."""
+        (w, h), (l, t, r, b), E = self._size(), screen_area(), self.EAR
+        self._area = (l, t, r, b)
         x = {"left": l, "right": r - w}.get(self.edge, (l + r - self.W) // 2 - E)
         y = {"top": t, "bottom": b - h}.get(self.edge, (t + b - self.W) // 2 - E)
+        if keep and self._vertical():
+            y = min(max(self.root.winfo_y(), t - E), b - self.W - E)
+        elif keep:
+            x = min(max(self.root.winfo_x(), l - E), r - self.W - E)
         self.c.config(width=w, height=h)
         self.root.geometry(f"{w}x{h}+{x}+{y}")
 
@@ -1941,6 +3781,7 @@ class Widget:
         p = self._pal
         w = self.notes_win = tk.Toplevel(self.root)
         w.title("Notas de la sesión")
+        w.iconbitmap(res("ui/icon.ico"))
         w.attributes("-topmost", True)
         # 280 de alto con la barra de título: abajo no se mete debajo del notch
         x, y = self._beside(140 if self._vertical() else 170, 340, 280, 10)
@@ -1953,6 +3794,62 @@ class Widget:
         self.notes_box.pack(fill="both", expand=True)
         self.notes_box.focus_set()
         w.protocol("WM_DELETE_WINDOW", lambda: w.withdraw())   # withdraw, no destroy: el texto vive
+        hide_from_capture(w)
+
+    # --- preguntas en vivo (5.5) ---
+    def _open_ask(self):
+        """«Pregunta…» sobre la reunión que se está grabando. Ventana Tk aparte como el bloc, y
+        tampoco sale al compartir pantalla."""
+        if not (self.recording and self.live):
+            return self._flash("Pregunta en vivo: solo grabando", 3000)
+        tk, p = self.tk, self._pal
+        if self.ask_win and self.ask_win.winfo_exists():
+            self.ask_win.deiconify(); self.ask_win.lift(); self.ask_box.focus_set()
+            return
+        w = self.ask_win = tk.Toplevel(self.root)
+        w.title("Preguntar sobre la reunión")
+        w.iconbitmap(res("ui/icon.ico"))
+        w.attributes("-topmost", True)
+        x, y = self._beside(140 if self._vertical() else 170, 380, 300, 10)
+        w.geometry(f"380x260+{x}+{y}")
+        w.config(bg=p["pill"])
+        self.ask_box = tk.Entry(w, font=("Segoe UI", 10), bd=0, bg=p["pill"], fg=p["ink"],
+                                insertbackground=p["ink"])
+        self.ask_box.pack(fill="x", padx=10, pady=(10, 4))
+        self.ask_box.bind("<Return>", lambda _e: self._ask())
+        self.ask_out = tk.Text(w, wrap="word", font=("Segoe UI", 10), bd=0, padx=10, pady=6,
+                               bg=p["pill"], fg=p["ink"], state="disabled")
+        self.ask_out.pack(fill="both", expand=True)
+        self._show_reply("Escribí la pregunta y Enter. Mira los últimos 10 minutos y las actas "
+                         "anteriores del proyecto.")
+        self.ask_box.focus_set()
+        w.protocol("WM_DELETE_WINDOW", lambda: w.withdraw())
+        hide_from_capture(w)
+
+    def _ask(self):
+        q = self.ask_box.get().strip()
+        if not q or not self.live:
+            return
+        self._show_reply("Transcribiendo lo último y pensando…")
+        threading.Thread(target=self._ask_worker, args=(self.live, self.rec_project, q),
+                         daemon=True).start()
+
+    def _ask_worker(self, live, project, q):
+        """En un hilo: Whisper + chat tardan segundos. Solo deja el texto; lo escribe _loop."""
+        try:
+            a = live_question(live, project, q)
+        except Exception as e:
+            log.exception("pregunta en vivo")
+            a = "No se pudo: " + humano(e)
+        self._ask_reply = q + "\n\n" + a
+
+    def _show_reply(self, txt):
+        if not (self.ask_out and self.ask_win.winfo_exists()):
+            return
+        self.ask_out.config(state="normal")
+        self.ask_out.delete("1.0", "end")
+        self.ask_out.insert("1.0", txt)
+        self.ask_out.config(state="disabled")
 
     def _take_notes(self):
         """Texto actual y vacía el bloc: se va con la sesión. Solo desde el hilo de UI (Tk)."""
@@ -1970,8 +3867,11 @@ class Widget:
                 return
             rec, sid, self.rec = self.rec, self.rec_id, None
             self.recording = False
-            self._save_session(rec, sid, self._take_notes())   # síncrono: el JSON no puede perderse
-        if self.jobs:
+            self._save_session(rec, sid, self._take_notes(), events=self.events,
+                               project=self.rec_project, extra=self._extra())   # síncrono
+        if self.jobs and lock_held(WINDOW_MUTEX):
+            log.info("cierro con %d transcripción(es) a medias: las retoma la ventana", self.jobs)
+        elif self.jobs:
             from tkinter import messagebox
             if not messagebox.askyesno("TakeMyNotes", f"Faltan {self.jobs} transcripción(es) por "
                                        "terminar.\n¿Cerrar igual?\n\nEl audio queda en disco: se "
@@ -1980,6 +3880,8 @@ class Widget:
         # after_idle y no destroy() directo: _quit corre dentro del <Button-1> de un item del
         # canvas, y destruir el canvas mientras Tk despacha ese evento corrompe la memoria de
         # Tcl ("alloc: invalid block", la app se cae con código 3 al cerrar con la ✕).
+        if self.tray:
+            self.tray.stop()          # si no, el icono queda huérfano en la bandeja
         self.root.after_idle(self.root.destroy)
 
     def _round(self, x1, y1, x2, y2, r, **kw):
@@ -1990,6 +3892,20 @@ class Widget:
     def _fmt(self):
         s = int((self.pause_t0 or time.time()) - self.t0) if self.recording else 0
         return f"{s // 3600:02d}:{s // 60 % 60:02d}:{s % 60:02d}"
+
+    def _elapsed(self):
+        """Segundos grabados: las pausas no cuentan, igual que en el audio. Así el offset de un
+        evento coincide con el start de los segmentos."""
+        return round((self.pause_t0 or time.time()) - self.t0, 1)
+
+    def _event(self, type_, **kw):
+        """Captura con su momento exacto: offset (lo que manda, no cambia si se vuelve a
+        transcribir) y captured_at (hora real, para cruzar con logs y alarmas)."""
+        n = len(self.events) + 1
+        self.events.append(dict(id=f"E{n:03d}", type=type_, offset=self._elapsed(),
+                                captured_at=datetime.datetime.now().astimezone()
+                                            .isoformat(timespec="seconds"),
+                                during_session=True, **kw))
 
     def _muted(self):
         return bool(self.rec and self.rec.mute_evt.is_set())
@@ -2004,7 +3920,11 @@ class Widget:
         """Aviso en vivo de canal mudo: NOSIGNAL s grabando sin UN bloque con voz desde el
         arranque. Antes esto se sabía al terminar, con la reunión ya perdida."""
         r = self.rec
-        if not (self.recording and r) or self.pause_t0 or time.time() - self.t0 < NOSIGNAL:
+        if not (self.recording and r) or self.pause_t0:
+            return ""
+        if any(time.time() - t > 5 for t in list(r.lost.values())):
+            return "sin dispositivo de audio"
+        if time.time() - self.t0 < NOSIGNAL:
             return ""
         if not r.loop_voice:
             return "sin audio de la PC"
@@ -2059,9 +3979,11 @@ class Widget:
         return True
 
     def _busy(self):
-        """Hay algo que el usuario tiene que ver: no se pliega."""
+        """Hay algo que el usuario tiene que ver: no se pliega. Transcribir no cuenta: tarda
+        minutos y estorbaba encima de la reunión siguiente (23/10). Se asoma al empezar y al
+        terminar, porque `jobs` está en las novedades de _loop."""
         return bool(self.idle == "warn" or self._no_signal() or self.label or self._pressed
-                    or self.pause_t0 or self.jobs
+                    or self.pause_t0
                     or (self.notes_win and self.notes_win.winfo_viewable()))
 
     def _unfold(self):
@@ -2190,6 +4112,12 @@ class Widget:
             col = col or p["icon"]
             if tag in self.NEEDS_REC and not self.recording:
                 return p["edge"], p["pill"]              # apagado: ni halo ni acción
+            if self._pressed != tag and self._hov == tag:
+                k = self._hover_k / self.HOVER_STEPS     # 0 → 1 mientras entra el mouse
+                h, (x, y) = self.HALO * (0.55 + 0.45 * k), base(a)
+                bg = shade(p["pill"], 1 + (press - 1) * 0.6 * k)
+                c.create_oval(x - h, y + 27 - h, x + h, y + 27 + h, fill=bg, outline="", tags=tag)
+                return shade(col, 1 + (press - 1) * 0.25 * k), bg
             if self._pressed != tag:
                 return col, p["pill"]
             bg = shade(p["pill"], press)
@@ -2198,51 +4126,40 @@ class Widget:
                           tags=tag)
             return shade(col, press), bg
 
-        # Micro / cámara / pausa: dibujados y no glyph, que no todas las Segoe UI los traen.
-        # Se dibujan SIEMPRE (apagados si no se graba): antes aparecían y desaparecían y el
-        # pill quedaba con un hueco de 78 px que se veía disparejo.
-        mc = "#ff3b30" if self._muted() else halo(self.MIC, "mic")[0]
-        x, y = base(self.MIC)
-        c.create_oval(x - 4, y + 16, x + 4, y + 28, fill=mc, outline="", tags="mic")
-        c.create_line(x, y + 28, x, y + 34, fill=mc, width=2, tags="mic")
-        c.create_line(x - 5, y + 34, x + 5, y + 34, fill=mc, width=2, tags="mic")
-        if self._muted():
-            c.create_line(x - 9, y + 37, x + 9, y + 15, fill=mc, width=2, tags="mic")
-        sc, bg = halo(self.SHOT, "shot")
-        x, y = base(self.SHOT)
-        c.create_rectangle(x - 8, y + 22, x + 8, y + 34, fill=sc, outline="", tags="shot")
-        c.create_rectangle(x - 4, y + 19, x + 4, y + 22, fill=sc, outline="", tags="shot")
-        c.create_oval(x - 3, y + 25, x + 3, y + 31, fill=bg, outline="", tags="shot")
-        pc, _ = halo(self.PAUSE, "pause")
-        x, y = base(self.PAUSE)
-        if self.pause_t0:
-            c.create_polygon(x - 4, y + 20, x - 4, y + 34, x + 8, y + 27,
-                             fill=pc, outline="", tags="pause")
-        else:
-            for dx in (-5, 2):
-                c.create_rectangle(x + dx, y + 20, x + dx + 3, y + 34, fill=pc,
-                                   outline="", tags="pause")
+        def icon(a, name, color, tag, size=24, cy=27):
+            from PIL import ImageTk
+            # Tk borra la imagen si nadie guarda el PhotoImage: se quedan acá entre redibujos
+            if not hasattr(self, "_icon_images"):
+                self._icon_images = {}
+            key = (name, color, size, 1.0)
+            if key not in self._icon_images:
+                self._icon_images[key] = ImageTk.PhotoImage(widget_icon(*key), master=self.root)
+            x, y = base(a)
+            if self._hov == tag and self._pressed != tag:       # sube 1,5 px al pasar encima
+                cy -= 1.5 * self._hover_k / self.HOVER_STEPS
+            c.create_image(x, y + cy, image=self._icon_images[key], tags=tag)
+
+        mc, _ = halo(self.MIC, "mic")
+        muted = self._muted()
+        icon(self.MIC, "mic_off" if muted else "mic", "#ff3b30" if muted else mc, "mic")
+        icon(self.SHOT, "shot", halo(self.SHOT, "shot")[0], "shot")
+        icon(self.PAUSE, "play" if self.pause_t0 else "pause",
+             halo(self.PAUSE, "pause")[0], "pause")
+        icon(self.ASK, "ask", halo(self.ASK, "ask")[0], "ask")
         # separador: a la izquierda los controles de la sesión, a la derecha los de la app.
         # Sin él son seis iconos seguidos y no se lee que son dos grupos distintos.
         c.create_line(*P(self.SEP, 19), *P(self.SEP, 35), fill=p["edge"], tags="drag")
-        for a, glyph, size, tag, col in ((self.NOTE, "✎", 15, "note", p["icon"]),
-                                         (self.GEAR, "⚙", 13, "gear", p["icon"]),
-                                         (self.EXPAND, "⤡", 12, "expand", p["icon"]),
-                                         (self.QUIT, "✕", 11, "quit", p["dim"])):
-            g, _ = halo(a, tag, col)      # el ✕ es p["dim"], no p["icon"]
-            x, y = base(a)
-            c.create_text(x, y + (27 if tag != "quit" else 26), text=glyph,
-                          font=("Segoe UI", size), fill=g, tags=tag)
+        for a, tag, col in ((self.NOTE, "note", p["icon"]),
+                            (self.GEAR, "gear", p["icon"]),
+                            (self.EXPAND, "expand", p["icon"]),
+                            (self.QUIT, "quit", p["dim"])):
+            icon(a, tag, halo(a, tag, col)[0], tag, cy=26 if tag == "quit" else 27)
         rc = "#ff3b30" if self.recording else "#0066cc"
         if self._pressed == "rec":
             rc = shade(rc, 0.78)
-        r = self.RECR - 2 if self._pressed == "rec" else self.RECR   # y se encoge un poco
-        x, y = base(self.REC)
-        c.create_oval(x - r, y + 26 - r, x + r, y + 26 + r, fill=rc, outline="", tags="rec")
-        if self.recording:
-            c.create_rectangle(x - 5, y + 21, x + 5, y + 31, fill="#fff", outline="", tags="rec")
-        else:
-            c.create_oval(x - 5, y + 21, x + 5, y + 31, fill="#fff", outline="", tags="rec")
+        r = (self.RECR - 2 if self._pressed == "rec" else
+             self.RECR + (1 if self._hov == "rec" and self._hover_k else 0))   # crece 1 px
+        icon(self.REC, "stop" if self.recording else "record", rc, "rec", size=2*r, cy=26)
         self._shown = self._state()
 
     def _press(self, e):
@@ -2251,7 +4168,7 @@ class Widget:
 
     def _move(self, e):
         """Solo se desliza a lo largo de su borde, sin salirse del área de trabajo."""
-        (l, t, r, b), E = work_area(), self.EAR
+        (l, t, r, b), E = self._area, self.EAR
         if self._vertical():
             x, y = self.root.winfo_x(), min(max(e.y_root - self._dy, t - E), b - self.W - E)
         else:
@@ -2277,8 +4194,8 @@ class Widget:
 
     def _mute(self):
         """Corta TU micro sin parar la reunión (los demás se siguen grabando por el loopback).
-        Igual que la pausa, el canal se sigue leyendo pero no se escribe: ese tramo no existe ni
-        en el audio ni en la transcripción, así que tampoco se sube a Groq."""
+        El canal se sigue leyendo y se escriben ceros: el WAV del micro dura lo mismo que el
+        del loopback (si no, los minutos de lo que se diga después quedan adelantados)."""
         if not (self.recording and self.rec):
             return
         if self.rec.mute_evt.is_set():
@@ -2295,48 +4212,23 @@ class Widget:
 
     def _shot(self):
         """Captura del escritorio a notas/<sid>_shotNN.png. Solo grabando: fuera de una sesión no
-        hay dónde colgarla. Va en el hilo de UI a propósito (~200 ms): la alternativa era tocar
-        Tk desde un hilo de fondo para esconder el widget, y eso no se puede."""
+        hay dónde colgarla. El widget no sale en ella (hide_from_capture): no hace falta
+        esconderlo, y así no parpadea ni se pliega al capturar."""
         if not (self.recording and self.rec_id):
             return
-        sid, n = self.rec_id, len(shots(self.rec_id)) + 1
-        x, y = self.root.winfo_x(), self.root.winfo_y()
-        self.root.withdraw(); self.root.update()   # que el propio widget no salga en la captura
+        sid = self.rec_id
+        n = sum(e["type"] == "capture" for e in self.events) + 1
+        name = f"{sid}_shot{n:02d}.png"
         try:
-            grab_png(os.path.join(NOTAS, f"{sid}_shot{n:02d}.png"))
+            with timed(f"captura {name}"):
+                grab_png(os.path.join(NOTAS, name))
+            self._event("capture", file=".app/" + name)   # relativo a LIB, como al publicarse
+            log.debug("captura %s en el segundo %.1f", name, self.events[-1]["offset"])
             msg = f"captura {n} ✓"
         except Exception:
             log.exception("captura de pantalla")
             msg = "error en la captura"
-        finally:
-            # deiconify puede no devolver el topmost ni la posición de una overrideredirect:
-            # se reponen las dos, que es más corto que averiguar cuándo pasa
-            self.root.deiconify()
-            self.root.attributes("-topmost", True)
-            self.root.geometry(f"+{x}+{y}")
         self._flash(msg, 2500)
-
-    def _auto_retry(self):
-        """Sesiones que fallaron por red: se reintentan solas cuando la red vuelve. Corre en
-        el widget, que es el proceso que siempre está vivo; el botón Reintentar de la ventana
-        sigue estando para forzarlo (y para cuando se agotaron los AUTO_RETRIES). Los dos
-        reclaman con claim(): el que llega segundo ve la sesión ya 'pending' y no arranca."""
-        while True:
-            time.sleep(AUTO_RETRY)
-            try:
-                sids = list(retryable_sessions())
-                if not sids or not net_up():
-                    continue
-                for sid in sids:
-                    if claim(sid):
-                        log.info("reintento automático de %s", sid)
-                        self.jobs += 1        # el pill lo cuenta igual que una recién grabada
-                        try:
-                            do_transcription(sid)
-                        finally:
-                            self.jobs -= 1    # el tick de _loop lo repinta
-            except Exception:
-                log.exception("reintento automático")
 
     def _pause(self):
         """Pausa la captura: los dos canales dejan de escribir al WAV y el cronómetro se
@@ -2357,6 +4249,7 @@ class Widget:
 
     def toggle(self, idle_stop=False):
         if not self.recording:
+            self._monitor(False)              # los dispositivos son de la sesión
             os.makedirs(NOTAS, exist_ok=True)
             self.rec_id = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
             self.rec = Recorder(chan_path(self.rec_id, "mic"), chan_path(self.rec_id, "loop"))
@@ -2365,38 +4258,136 @@ class Widget:
             except Exception:
                 log.exception("no se pudo abrir el audio")
                 self.rec = None; self.label = "error audio"; self._draw(); return
-            self.recording = True; self.t0 = time.time(); self.pause_t0 = 0
+            self.recording = True; self.t0 = time.time(); self.pause_t0 = 0; self._ndev = 0
+            self.events = []
+            self.live = LiveTranscript(self.rec_id, speaker_label(load_settings().get("name"))
+                                       or MIC_LABEL)
+            self.rec_project = active_project()
+            m = meeting_now() if self._screen else None
+            self.rec_meeting = m[1] if m else ""
+            self.rec_people.clear(); self.rec_samples = 0; self._probed = False
+            self.rec_speakers = []
+            if self._screen:
+                threading.Thread(target=self._speakers, args=(self.rec_id,), daemon=True).start()
+            log.debug("grabar %s · proyecto %r · reunión %r", self.rec_id,
+                      self.rec_project or "Bandeja", self.rec_meeting)
             self.label = self.idle = ""; self._draw()
         else:
             self.recording = False; self.idle = ""; self.pause_t0 = 0
             rec, sid, self.rec = self.rec, self.rec_id, None
+            self.live = None                  # 5.5: lo en vivo no se guarda
             notes = self._take_notes()        # leer el bloc acá: Tk solo desde su hilo
+            log.debug("detener %s: %.0f s, %d captura(s), %d caracteres de notas", sid,
+                      self._elapsed(), len(self.events), len(notes))
             # jobs se sube ACÁ y no dentro del hilo: entre el start() y la primera línea del
             # hilo el pill diría "listo" durante un tick, justo cuando el usuario mira
             self.jobs += 1
             self.label = ""; self._draw()
-            threading.Thread(target=self._finish, args=(rec, sid, notes, idle_stop),
+            # los eventos viajan como argumento, igual que las notas: toggle vacía self.events
+            # al arrancar la siguiente, y leerlo desde el hilo de _finish sería una carrera
+            threading.Thread(target=self._finish, args=(rec, sid, notes, idle_stop, self.events,
+                                                        self.rec_project, self._extra()),
                              daemon=True).start()
 
-    def _finish(self, rec, sid, notes="", idle_stop=False):
+    def _extra(self):
+        """Lo que la lectura de pantalla supo de la reunión: va a la sesión al guardarla."""
+        out = {"meeting": self.rec_meeting} if self.rec_meeting else {}
+        # un nombre que salió en pocas muestras de muchas suele ser ruido del OCR: un título de
+        # la pantalla compartida («Tablero Principal») sale un rato, un mosaico toda la reunión
+        gente = [n for n, c in self.rec_people.most_common(20)
+                 if c >= max(2, self.rec_samples / 4) or self.rec_samples <= 2]
+        # el OCR corta el final según el ancho del mosaico: «Eric Vaiqu» es «Eric Vaiquez»
+        gente = [n for n in gente if not any(m != n and m.startswith(n) for m in gente)]
+        # los que hablaron se leyeron de cerca (tile_name): estuvieron, y bien escritos
+        hablaron = list(dict.fromkeys(n for _, n in self.rec_speakers if n))
+        gente = hablaron + [n for n in gente if not any(_fold(h).startswith(_fold(n))
+                                                        for h in hablaron)]
+        if gente:
+            out["participants"] = gente
+        if hablaron:
+            out["speakers"] = [[round(t, 1), n] for t, n in self.rec_speakers]
+        return out
+
+    def _speakers(self, sid, sin_borde_s=60):
+        """5.3: mientras se graba `sid`, cada ~2 s, qué mosaico tiene el borde de «hablando» en
+        la ventana de la reunión. Solo se pasa OCR cuando el borde está en un lugar nuevo, así
+        que casi siempre son ~100 ms de numpy. Anota un punto solo cuando cambia quién habla.
+        Con `debug`, `sin_borde_s` seguidos sin borde dejan una captura de la ventana en
+        notas/.app/<sid>_spkNN.png: es la evidencia para la pantalla compartida (H3a, 23/10).
+        # ponytail: el nombre se recuerda por posición del mosaico 5 min; si la app reordena los
+        # mosaicos en ese rato, el nombre puede salir corrido hasta el siguiente OCR."""
+        cache, last = {}, None
+        sin_borde, n_spk, ult_spk = 0, 0, 0
+        while self.recording and self.rec_id == sid:
+            time.sleep(2)                     # cada 2 s: name_speakers mira solapes, no instantes
+            m = meeting_now()
+            if self.pause_t0:
+                continue
+            t, r, im = self._elapsed(), None, None
+            try:
+                if m:
+                    im = grab_image(m[0])
+                    pw, im = im.info.get("pw"), im.convert("RGB")
+                    r = speaking_rect(np.asarray(im)[::2, ::2])   # a 1/2: 4 veces menos numpy
+                    r = tuple(v * 2 for v in r) if r else None    # de vuelta a píxeles reales
+                    # recortada del escritorio, otra app encima: su verde no es un mosaico
+                    if r and not pw and covered(m[0], r):
+                        r = None
+                    if r or not log.isEnabledFor(logging.DEBUG):
+                        sin_borde = 0
+                    elif not sin_borde:
+                        sin_borde = time.time()
+                    elif (time.time() - sin_borde >= sin_borde_s and n_spk < 6
+                          and time.time() - ult_spk > 300
+                          and (pw or not covered(m[0], (0, 0, *im.size)))):
+                        n_spk, ult_spk = n_spk + 1, time.time()
+                        p = os.path.join(NOTAS, f"{sid}_spk{n_spk:02d}.png")
+                        im.resize((im.width // 2, im.height // 2)).save(p)
+                        log.debug("sin borde %.0f s: %s", sin_borde_s, os.path.basename(p))
+            except Exception:                 # minimizada, o se cerró justo ahora
+                pass
+            # sin reunión a la vista se anota «nadie» (una vez): antes se seguía de largo y el
+            # último que hablaba se quedaba con todo lo que venía (hallazgo 5 del 22/10)
+            name = ""
+            if r:
+                k = tuple(v // 8 for v in r)
+                if k not in cache or time.time() - cache[k][1] > 300:
+                    n = tile_name(im, r)
+                    vistos = [v for v, _ in cache.values() if v]
+                    # el OCR a veces erra una letra («Juan Albertd Ruiz»): es el mismo de antes
+                    n = (difflib.get_close_matches(n, vistos, 1, .85) or [n])[0] if n else n
+                    cache[k] = (n, time.time())
+                name = cache[k][0]
+            if name != last and self.rec_id == sid:
+                last = name
+                self.rec_speakers.append((t, name))
+                log.debug("hablando: %r (%.0f s)", name, t)
+
+    def _finish(self, rec, sid, notes="", idle_stop=False, events=(), project="", extra=None):
         """En un hilo de fondo: el botón de grabar queda libre desde ya, así que se puede arrancar
         la reunión siguiente mientras esta se transcribe (do_transcription las hace de a una)."""
         try:
-            self._save_session(rec, sid, notes, idle_stop)
-            launch_window()
+            self._save_session(rec, sid, notes, idle_stop, events, project, extra)
+            # en la Bandeja: la ventana la abre con el selector de proyecto en foco
+            launch_window("" if project else f"classify:{sid}")
             do_transcription(sid)
         finally:
             self.jobs -= 1                    # el tick de _loop lo repinta
 
-    def _save_session(self, rec, sid, notes="", idle_stop=False):
+    def _save_session(self, rec, sid, notes="", idle_stop=False, events=(), project="",
+                      extra=None):
         rec.finish()
         mic_silent = canal_mudo(rec.mic_voice, rec.mic_blocks)
         loop_silent = canal_mudo(rec.loop_voice, rec.loop_blocks)
         warn = [m for m, silent in
                 (("micrófono desactivado" if rec.mic_off else "micrófono mudo", mic_silent),
                  ("audio de la PC mudo", loop_silent)) if silent]
-        if rec.errors:
-            warn.append("error de captura de audio")
+        if rec.lost:                      # un canal sin dispositivo hasta el final; si se
+            warn.append("se perdió el dispositivo de audio")   # recuperó, lo dice switches()
+        if rec.switches():
+            # 17/12: solo al log. Conectar o quitar los audífonos a mitad es lo normal y la
+            # grabación ya sigue al dispositivo nuevo; en la ventana se leía como un error
+            log.info("%s: cambió el audio a mitad (%s)", sid, rec.switches())
         if idle_stop:
             warn.append("detenida por inactividad")
         # La hora de la sesión es la de INICIO, que es justo lo que ya lleva el sid. Esto se
@@ -2407,8 +4398,17 @@ class Widget:
                        "time": t0.strftime("%H:%M"), "dur": dur, "status": "pending",
                        "pid": os.getpid(),   # si este proceso muere, la sesión se ve interrumpida
                        "transcript": "", "notes": notes, "summary": "", "chat": [],
+                       "events": list(events), "project": project,
                        "warn": ", ".join(warn),
-                       "mic_silent": mic_silent, "loop_silent": loop_silent})
+                       "mic_silent": mic_silent, "loop_silent": loop_silent, **(extra or {})})
+
+    def _dev_change(self):
+        """Grabar siguió al audio nuevo (punto 0 del plan del 02/10): que se vea."""
+        devs, seen = self.rec.devices, self._ndev
+        self._ndev = len(devs)
+        for _, m, name in devs[seen:]:
+            if any(x[1] == m for x in devs[:seen]):
+                self._flash(f"audio → {name.split(' (')[0][:24]}", 4000)
 
     def _loop(self):
         """Único sitio que dibuja fuera de los clics: Tk no es thread-safe, así que los hilos
@@ -2420,10 +4420,23 @@ class Widget:
         # mover el pill mientras grababa (parado no se repinta y por eso ahí sí andaba).
         if self._dragging:
             return self.root.after(500, self._loop)
+        self._tray_tick()
+        self._monitor(self._ask_on and not self.recording)
+        if self.mon:
+            self._ask_tick()
+        self._screen_tick()
+        self._keep_visible()
         if self._hot:                 # el atajo global, atendido acá: Tk solo desde su hilo
             self._hot = False
             self.toggle()
+        if self._hot_ask:
+            self._hot_ask = False
+            self._open_ask()
+        if self._ask_reply is not None:
+            self._show_reply(self._ask_reply)
+            self._ask_reply = None
         if self.recording and self.rec:
+            self._dev_change()
             # en pausa nadie habla por definición: no dispara el aviso ni el auto-stop
             self.idle = "" if self.pause_t0 else idle_state(time.time() - self.rec.last_sound)
             if self.idle == "stop":       # nadie contestó al aviso: cerrar y transcribir lo grabado
@@ -2440,6 +4453,26 @@ class Widget:
             self._news = news
             self._peek()
         self.root.after(500, self._loop)
+
+    def _keep_visible(self):
+        """Que no se pierda: la ventana pidió mostrarlo (⤢ «Abrir widget» decía «ya está
+        abierto» y no aparecía), o cambió el área — pantalla completa, otra resolución, un
+        monitor que se fue, la barra que se movió — y quedó afuera o flotando. Cada ~2 s se
+        reafirma además el «siempre encima», que Windows le quita al salir de una app en
+        pantalla completa."""
+        if os.path.exists(SHOW_WIDGET):
+            try:
+                os.remove(SHOW_WIDGET)
+            except OSError:
+                pass
+            return self._show()
+        # sin sumar: _ticks lo sube _screen_tick en el mismo loop. Con los dos sumando, el
+        # `% 10` de _screen_tick caía siempre en impar y la lectura de pantalla no corría
+        if self._ticks % 4 or not self.root.winfo_viewable():
+            return
+        if screen_area() != self._area:
+            self._place(keep=True)
+        self.root.attributes("-topmost", True)
 
     def run(self):
         self.root.mainloop()
@@ -2468,7 +4501,8 @@ class Api:
         sin esto había que volver a abrir la app a mano. El mutex dice si sigue vivo, así que un
         segundo clic no deja dos pills flotando."""
         if lock_held(WIDGET_MUTEX):
-            return {"ok": True, "msg": "El widget ya está abierto."}
+            open(SHOW_WIDGET, "w").close()    # vivo pero oculto o perdido: que se muestre
+            return {"ok": True, "msg": "Widget al frente ✓"}
         launch()
         return {"ok": True, "msg": "Widget abierto ✓"}
 
@@ -2477,22 +4511,39 @@ class Api:
 
     def get_settings(self):
         st = load_settings()
-        theme = st.get("theme", "auto")
+        theme = st.get("theme", "dark")
         return {"keep_audio": st.get("keep_audio", False),
                 "label_speakers": st.get("label_speakers", True),
                 "theme": theme, "dark": dark_mode(theme),   # resuelto acá: la UI no espera otra llamada
                 "edge": st.get("edge", "top"),
+                "startup": os.path.exists(startup_lnk()),
+                "ask_record": st.get("ask_record", True),
+                "screen_read": st.get("screen_read", False),
+                "debug": st.get("debug", False),
                 "name": st.get("name", ""), "key_set": bool(st.get("key")),
                 "gemini_set": bool(st.get("gemini_key")),
                 "chat_model": st.get("chat_model", ""),
                 "chat_model_def": GEMINI_CHAT if st.get("gemini_key") else CHAT}
 
     def save_settings(self, keep_audio, label_speakers, key, theme="auto", name=None,
-                      gemini_key=None, chat_model=None, edge=None):
+                      gemini_key=None, chat_model=None, edge=None, startup=None,
+                      ask_record=None, screen_read=None, debug=None):
         st = load_settings()
+        if debug is not None:
+            st["debug"] = bool(debug)
+            apply_debug(st)                   # la ventana: ya mismo; el widget lo relee solo
+        if screen_read is not None:
+            st["screen_read"] = bool(screen_read)
+        if ask_record is not None:
+            st["ask_record"] = bool(ask_record)
+        if startup is not None and bool(startup) != os.path.exists(startup_lnk()):
+            try:
+                make_lnk("Startup") if startup else os.remove(startup_lnk())
+            except Exception:
+                log.warning("iniciar con Windows", exc_info=True)
         st["keep_audio"] = bool(keep_audio)
         st["label_speakers"] = bool(label_speakers)
-        st["theme"] = theme if theme in ("auto", "light", "dark") else "auto"
+        st["theme"] = theme if theme in ("auto", "light", "dark") else "dark"
         if edge in EDGES:                 # None = la UI no lo manda (quitar Gemini): no se toca
             st["edge"] = edge
         if name is not None:              # None = la UI no lo manda; "" = borrarlo a propósito
@@ -2518,7 +4569,7 @@ class Api:
         g = gemini_key or st.get("gemini_key")
         # Sin Gemini, el modelo elegido es de Groq y es el que hay que probar: la UI promete
         # que Probar valida que exista. Con Gemini, a Groq le toca el suyo por defecto (relevo).
-        gm = CHAT if g else (elegido or CHAT)
+        gm = elegido if es_de_groq(elegido) else CHAT if g else (elegido or CHAT)
         c = Groq(api_key=(key or st.get("key")), max_retries=0)
         for _ in range(2):        # el segundo intento va con el relevo si CHAT ya no existe
             try:
@@ -2536,7 +4587,7 @@ class Api:
         # aparecería hasta terminar una reunión entera.
         if not g:
             return {"ok": True, "msg": f"Groq válida ✓ resume {gm}"}
-        m = elegido or GEMINI_CHAT
+        m = GEMINI_CHAT if es_de_groq(elegido) else (elegido or GEMINI_CHAT)
         try:
             from openai import OpenAI
             OpenAI(api_key=g, base_url=GEMINI_URL, max_retries=0).chat.completions.create(
@@ -2544,6 +4595,8 @@ class Api:
                 messages=[{"role": "user", "content": "hi"}])
         except Exception as e:
             return {"ok": False, "msg": f"Gemini ({m}): " + humano(e)[:130]}
+        if es_de_groq(elegido):
+            return {"ok": True, "msg": f"Las dos válidas ✓ resume {gm}, Gemini de respaldo"}
         return {"ok": True, "msg": f"Las dos válidas ✓ resume {m}, Groq de respaldo"}
 
     def __init__(self):
@@ -2553,13 +4606,14 @@ class Api:
     def _slim(s):
         """Lo que la lista necesita de una sesión, sin la transcripción de 70k chars."""
         d = {k: s.get(k) for k in ("id", "name", "date", "time", "dur", "status", "stage",
-                                   "fav", "pid", "sum_error")}
+                                   "fav", "pid", "sum_error", "project", "tags")}
         d["summary"], d["transcript"] = bool(s.get("summary")), bool(s.get("transcript"))
         return d
 
     def _meta(self, s):
         s = _view(s)
         m = {k: s.get(k) for k in ("id", "name", "date", "time", "dur", "status", "stage")}
+        m["project"], m["tags"] = s.get("project") or "", s.get("tags") or []
         m["fav"] = bool(s.get("fav"))
         # sin acta: falló el resumen. La lista lo marca con un punto, antes solo se veía al abrirla
         m["nosum"] = bool(s.get("sum_error")) or (s.get("status") == "done" and not s.get("stage")
@@ -2568,6 +4622,10 @@ class Api:
         return m
 
     def list_sessions(self):
+        with timed("lista de sesiones", 0.3):
+            return self._list_sessions()
+
+    def _list_sessions(self):
         """Solo relee los JSON cuyo mtime cambió (misma idea que sync_index). Durante una
         transcripción cada _patch cambia el mtime de notas/ y esto parseaba TODOS los JSON
         completos cada 2,5 s: ~4 MB por tick con 40 sesiones, 20 MB con 200. _view se aplica
@@ -2598,22 +4656,31 @@ class Api:
             del self._cache[f]
         return sorted(out, key=lambda x: x["id"], reverse=True)
 
-    def _hits(self, rows):
-        """[(sid, fragmento)] -> metadatos para la lista. Ya vienen por relevancia (rank)."""
+    def _hits(self, rows, q=""):
+        """[(sid, fragmento)] -> metadatos para la lista. Ya vienen por relevancia (rank). Con
+        la consulta literal, `at` es el segundo donde aparece (ver hit_at)."""
         out = []
         for sid, snip in rows:
             try:
-                m = self._meta(load_session(sid))
+                s = load_session(sid)
+                m = self._meta(s)
             except Exception:
                 continue
             m["snip"] = snip
+            if q:
+                m["at"] = hit_at(s, q)
             out.append(m)
         return out
 
     def search(self, q):
         if not (q or "").strip():
             return self.list_sessions()
-        return self._hits(search_index(q))
+        with timed(f"buscar {q!r}", 0.3):
+            return self._hits(search_index(q), q)
+
+    def open_logs(self):
+        """Configuración → «Abrir logs»: la carpeta notas/.app, donde están los .log."""
+        return self.open_path(NOTAS)
 
     def search_related(self, q, seen=()):
         """Sugerencias para cuando uno recuerda la idea pero no la palabra ("engaño" cuando
@@ -2634,7 +4701,8 @@ class Api:
         reproducirlo. Las dos cosas: la pestaña Info muestra la ruta real (cuando algo se hace
         raro es lo primero que uno quiere ver) y el reproductor necesita la URL."""
         wav = os.path.join(NOTAS, f"{sid}.wav")
-        sh = shots(sid)
+        sh = [p for p in (lib_path(e["file"]) for e in load_session(sid).get("events") or []
+                          if e.get("type") == "capture" and e.get("file")) if os.path.exists(p)]
         return {"json": spath(sid), "audio": wav if os.path.exists(wav) else "",
                 "audio_url": media_url(wav), "shots": sh,
                 "shot_urls": [media_url(p) for p in sh], "dir": NOTAS}
@@ -2649,7 +4717,20 @@ class Api:
             return 0
 
     def get_session(self, sid):
-        return dict(_view(load_session(sid)), paths=self._paths(sid))
+        with timed(f"abrir sesión {sid}", 0.3):
+            return self._get_session(sid)
+
+    def _get_session(self, sid):
+        return dict(_view(load_session(sid)), paths=self._paths(sid), projects=list_projects())
+
+    def set_project(self, sid, project, tags=None):
+        """Pestaña Info: Empresa/Proyecto y tags. Publica, y eso mueve los archivos."""
+        kw = {"project": clean_project(project)}
+        if tags is not None:
+            kw["tags"] = [t for t in (x.strip() for x in re.split(r"[,#]", tags)) if t][:20]
+        s = _patch(sid, **kw)
+        republish(sid)
+        return {"ok": bool(s), "project": kw["project"], "tags": (s or {}).get("tags", [])}
 
     def copy_text(self, text=""):
         """Copia texto al portapapeles (CF_UNICODETEXT). pywebview no expone clipboard y
@@ -2710,10 +4791,10 @@ class Api:
 
     def open_path(self, p, select=False):
         """Abre un archivo con el programa del sistema, o lo muestra en el Explorador.
-        Solo archivos que estén EN notas/: la vista es local y de confianza, pero un startfile
+        Solo lo que esté dentro de notas/: la vista es local y de confianza, pero un startfile
         con ruta libre es un agujero gratis y no cuesta nada no dejarlo abierto."""
         p = os.path.abspath(p or "")
-        if os.path.dirname(p) != os.path.abspath(NOTAS) or not os.path.exists(p):
+        if not in_lib(p) or not os.path.exists(p):
             return {"ok": False}
         if select:
             subprocess.Popen(f'explorer /select,"{p}"')   # explorer devuelve 1 aunque funcione
@@ -2724,7 +4805,9 @@ class Api:
     # Todo lo que escribe pasa por _patch: leer-modificar-escribir con load/store completos
     # pisaba lo que el widget guardara en el medio (el patch final de una transcripción).
     def save_notes(self, sid, notes):
-        return {"ok": bool(_patch(sid, notes=notes))}
+        ok = bool(_patch(sid, notes=notes))
+        republish(sid)
+        return {"ok": ok}
 
     def toggle_fav(self, sid):
         s = _patch(sid, lambda s: s.update(fav=not s.get("fav")))
@@ -2733,6 +4816,8 @@ class Api:
     def rename_session(self, sid, name):
         n = clean_name(name)
         s = _patch(sid, name=n) if n else load_session(sid)
+        if n:
+            republish(sid)                # el slug del archivo sale del nombre
         return {"ok": bool(s), "name": (s or {}).get("name", "")}
 
     def rename_speaker(self, sid, old, new):
@@ -2746,9 +4831,13 @@ class Api:
             for t in s.get("turns") or []:
                 if t.get("who") == old:
                     t["who"] = new
-            s["transcript"] = re.sub(r"(^|\n\n)" + re.escape(old) + ": ",
-                                     lambda m: m.group(1) + new + ": ", s.get("transcript") or "")
-        return {"ok": bool(_patch(sid, fn)), "who": new}
+            for g in s.get("segments") or []:
+                if g.get("speaker") == old:
+                    g["speaker"] = new
+            s["transcript"] = relabel(s.get("transcript") or "", old, new)
+        ok = bool(_patch(sid, fn))
+        republish(sid)                    # el speaker de los segmentos publicados lo sigue
+        return {"ok": ok, "who": new}
 
     def toggle_done(self, sid, i):
         """Tilde de una acción del acta. Se guarda el índice del bullet en s["done"] y el texto
@@ -2769,38 +4858,28 @@ class Api:
                     for i, who, text in acciones(s.get("summary")) if i not in done]
         return sorted(out, key=lambda x: x["sid"], reverse=True)
 
-    def export_md(self, sid):
-        """notas/<id>.md con todo lo que se pega en un mail o en Notion."""
-        s = load_session(sid)
-        out = [f"# {s.get('name') or 'Sesión'}",
-               f"{s.get('date', '')} · {s.get('time', '')} · {round((s.get('dur') or 0) / 60)} min"]
-        for title, k in (("Acta", "summary"), ("Minuta", "minuta"), ("Notas", "notes"),
-                         ("Transcripción", "transcript")):
-            if (s.get(k) or "").strip():
-                out += [f"## {title}", s[k].strip()]
-        p = os.path.join(NOTAS, f"{sid}.md")
-        with open(p, "w", encoding="utf-8") as f:
-            f.write("\n\n".join(out) + "\n")
-        return {"ok": True, "path": p}
+    def open_folder(self, sid):
+        """La carpeta del proyecto en el Explorador, con la fuente de la sesión seleccionada."""
+        s = republish(sid) or load_session(sid)
+        lib = s.get("lib") or {}
+        if not lib.get("base"):
+            return {"ok": False, "msg": "Todavía no está publicada (falta la transcripción)."}
+        return self.open_path(_source_paths(lib["dir"], lib["code"], lib["base"])[0], True)
 
     def test_audio(self, secs=5):
         """¿Entra audio por los dos canales? Unos segundos de cada uno, sin guardar nada: el
         aviso de canal mudo llega al terminar la reunión, y esto lo adelanta a antes de grabar."""
-        import soundcard as sc
-        devs = {"mic": sc.default_microphone(),
-                "loop": sc.get_microphone(id=str(sc.default_speaker().name),
-                                          include_loopback=True)}
         out = {}
 
         def cap(k):
             try:
-                with devs[k].recorder(samplerate=SR, channels=1, blocksize=BLOCK) as r:
+                with com_mta(), default_device(k == "mic").recorder(samplerate=SR, channels=1, blocksize=BLOCK) as r:
                     lv = max(rms(r.record(numframes=BLOCK)) for _ in range(SR * secs // BLOCK))
                 out[k] = {"level": round(lv, 4), "ok": lv > VOICE}
             except Exception as e:
                 log.warning("prueba de audio %s", k, exc_info=True)
                 out[k] = {"level": 0, "ok": False, "msg": str(e)[:120]}
-        ts = [threading.Thread(target=cap, args=(k,)) for k in devs]
+        ts = [threading.Thread(target=cap, args=(k,)) for k in ("mic", "loop")]
         for t in ts:
             t.start()
         for t in ts:
@@ -2810,17 +4889,107 @@ class Api:
     def delete_session(self, sid):
         # Primero el JSON, que ES la sesión: si no se pudo borrar, no se toca nada más y se dice.
         # Antes el error se tragaba y la UI decía "eliminada" con la sesión todavía en disco.
+        try:
+            s = load_session(sid)
+        except Exception:
+            s = {}
         if not remove_session(sid):
             return {"ok": False, "msg": "No se pudo eliminar: el archivo está en uso. "
                                         "Prueba de nuevo en unos segundos."}
+        unpublish(s)                      # si no, import_library la resucita
+        caps = [lib_path(e["file"]) for e in s.get("events") or [] if e.get("file")]
         for p in [os.path.join(NOTAS, f"{sid}.wav"), os.path.join(NOTAS, f"{sid}.md"),
-                  chan_path(sid, "mic"), chan_path(sid, "loop")] + shots(sid):
+                  *(chan_path(sid, w) for w in CANALES),
+                  *(os.path.join(NOTAS, f"{sid}_{w}.wav") for w in CANALES),          # debug
+                  *(os.path.join(NOTAS, f) for f in os.listdir(NOTAS)
+                    if f.startswith(f"{sid}_spk"))] + caps:                          # debug
             try:
-                os.remove(p)
+                _aguanta(os.remove, p)    # la ventana pudo estar sirviéndola recién
             except OSError:   # no existe, o lo está leyendo la transcripción: esa los borra al
                 pass          # terminar, porque su _patch final ve que la sesión ya no está
         drop_from_index(sid)
         return {"ok": True}
+
+    def open_project(self, project):
+        """El resumen del proyecto con el programa de los .md, o la carpeta si todavía no hay."""
+        d = os.path.join(LIB, clean_project(project) or INBOX)
+        md = os.path.join(d, "resumen", "proyecto.md")
+        return self.open_path(md if os.path.exists(md) else d)
+
+    def project_summary(self, project):
+        """F3.1: notas/<proyecto>/resumen/proyecto.md con las actas nuevas desde la última vez.
+        A pedido (botón por proyecto), no solo: cada actualización es 1 request de la cuota."""
+        project = clean_project(project)
+        if not project:
+            return {"ok": False, "msg": "La sesión no tiene proyecto (está en la Bandeja)."}
+        md = os.path.join(LIB, project, "resumen", "proyecto.md")
+        prev = sin_capturas(open(md, encoding="utf-8").read()) if os.path.exists(md) else ""
+        est, ss = _estado(project), _actas_de(project)
+        hechas = set(est.get("proyecto") or [])
+
+        def fn(c):
+            texto, sids = _lote(ss, hechas, getattr(c, "trozo", CHAT_CHARS) - len(prev) - 1500,
+                                lambda s: "\nEVENTOS:\n" + eventos_txt(s, s["lib"]["code"]))
+            if not sids:
+                return None, []
+            return chat(c, PROYECTO_SYS, f"PROYECTO: {project}\n\nDOCUMENTO ANTERIOR:\n"
+                                         f"{prev or '(vacío)'}\n\nACTAS NUEVAS:\n{texto}"), sids
+        try:
+            out, sids = con_relevo(fn, self._chat())
+        except Exception as e:
+            log.exception("resumen del proyecto %s", project)
+            return {"ok": False, "msg": humano(e)}
+        if not sids:
+            return {"ok": True, "msg": "El resumen ya está al día.", "path": md}
+        os.makedirs(os.path.dirname(md), exist_ok=True)
+        files = {}
+        for s in ss:
+            files.update(capturas_de(s))
+        with open(md, "w", encoding="utf-8") as f:
+            f.write(con_capturas(out.strip(), files))
+        est["proyecto"] = sorted(hechas | set(sids))
+        _guardar_estado(project, est)
+        quedan = sum(s["id"] not in est["proyecto"] for s in ss)
+        return {"ok": True, "path": md,
+                "msg": f"Resumen del proyecto con {len(sids)} acta(s) nueva(s) ✓"
+                       + (f" Quedan {quedan}: vuelve a apretarlo." if quedan else "")}
+
+    def project_bugs(self, project):
+        """F3.2: bugs/BUG-###.md del proyecto a partir de las actas nuevas (1 request)."""
+        project = clean_project(project)
+        if not project:
+            return {"ok": False, "msg": "La sesión no tiene proyecto (está en la Bandeja)."}
+        est, ss = _estado(project), _actas_de(project)
+        hechas = set(est.get("bugs") or [])
+        prev = "\n\n".join(t[:800] for t in bugs_de(project).values()) or "(ninguno)"
+
+        def fn(c):
+            texto, sids = _lote(ss, hechas, getattr(c, "trozo", CHAT_CHARS) - len(prev) - 1500,
+                                lambda s: "\nEVENTOS:\n" + eventos_txt(s, s["lib"]["code"]))
+            if not sids:
+                return None, []
+            return chat(c, BUGS_SYS, f"BUGS EXISTENTES:\n{prev}\n\nACTAS NUEVAS:\n{texto}"), sids
+        try:
+            out, sids = con_relevo(fn, self._chat())
+        except Exception as e:
+            log.exception("bugs del proyecto %s", project)
+            return {"ok": False, "msg": humano(e)}
+        if not sids:
+            return {"ok": True, "msg": "Los bugs ya están al día."}
+        escritos = apply_bugs(project, out)
+        est["bugs"] = sorted(hechas | set(sids))
+        _guardar_estado(project, est)
+        quedan = sum(s["id"] not in est["bugs"] for s in ss)
+        return {"ok": True, "bugs": escritos,
+                "msg": (f"{len(escritos)} bug(s) nuevos o actualizados ✓" if escritos
+                        else "Sin bugs nuevos en esas actas ✓")
+                       + (f" Quedan {quedan} actas: vuelve a apretarlo." if quedan else "")}
+
+    def publish_all(self):
+        """Configuración → «Publicar todas las sesiones»: las de antes del árbol van a la
+        Bandeja, y de ahí se clasifican."""
+        n = sum(bool(republish(s["id"])) for s in list(iter_sessions()))
+        return {"ok": True, "msg": f"{n} sesiones publicadas en notas/ ✓"}
 
     def retry_transcription(self, sid):
         if not (os.path.exists(chan_path(sid, "mic")) or os.path.exists(chan_path(sid, "loop"))):
@@ -2856,7 +5025,8 @@ class Api:
             log.exception("sincronizar %s", sid)
             _patch(sid, stage=None)
             return {"ok": False, "msg": humano(e)}
-        _patch(sid, turns=dialog_turns(segs), transcript=format_dialog(segs), stage=None)
+        _patch(sid, turns=dialog_turns(segs), transcript=format_dialog(segs), stage=None,
+               segments=seg_dicts(segs), asr=ASR)
         return {"ok": True}
 
     def summarize(self, sid):
@@ -2866,13 +5036,14 @@ class Api:
             return {"ok": False, "msg": "Nada que resumir."}
         _patch(sid, pid=os.getpid())       # el dueño del trabajo en curso es este proceso
         try:
-            text = summarize_text(self._chat(), s.get("notes", ""), s.get("transcript", ""),
+            c = self._chat()
+            text = summarize_text(c, s.get("notes", ""), s.get("transcript", ""),
                                   lambda i, n: set_stage(sid, f"Resumiendo… {i}/{n}"), cuando(s))
         except Exception as e:
             log.exception("resumen de %s", sid)
             _patch(sid, stage=None, sum_error=humano(e))
             return {"ok": False, "msg": humano(e)}
-        s = store_summary(sid, text) or {}
+        s = store_summary(sid, text, marca_relevo(c)) or {}
         return {"ok": True, "summary": s.get("summary", ""), "name": s.get("name", "")}
 
     def minuta(self, sid):
@@ -2885,6 +5056,7 @@ class Api:
             if not r["ok"]:
                 return r
             s = load_session(sid)
+        s = republish(sid) or s           # la minuta cita el S### de la sesión publicada
         _patch(sid, pid=os.getpid(), stage="Redactando minuta…")
         try:
             text = minuta_text(self._chat(), s)
@@ -2892,7 +5064,9 @@ class Api:
             log.exception("minuta de %s", sid)
             _patch(sid, stage=None, min_error=humano(e))
             return {"ok": False, "msg": humano(e)}
+        text = con_antecedentes(text, antecedentes(s))
         _patch(sid, minuta=text, stage=None, min_error=None)
+        republish(sid)
         return {"ok": True, "minuta": text}
 
     def ask(self, sid, q):
@@ -2943,9 +5117,16 @@ def window_main():
         return
     set_dpi_aware()
     try:
+        n = import_library()          # notas/ copiada de otra instalación: que aparezca
+        if n:
+            log.info("importadas %d sesiones de notas/", n)
+    except Exception:
+        log.exception("importar notas/")
+    try:
         MEDIA_BASE = start_media_server()
     except OSError:           # sin servidor la ventana funciona igual, sin audio ni capturas
         log.exception("no se pudo abrir el servidor de medios")
+    threading.Thread(target=auto_retry, daemon=True).start()   # lo que el widget dejó a medias
     import webview
     w, ht, mn = window_size()
     webview.create_window("TakeMyNotes", res("ui/index.html"), js_api=Api(),
@@ -2957,6 +5138,46 @@ def window_main():
 
 
 def selftest():
+    # íconos del widget: del tamaño pedido en cada escala, y el mismo objeto la segunda vez
+    for name in ("mic", "mic_off", "shot", "pause", "play", "ask", "note", "gear",
+                 "expand", "quit", "record", "stop"):
+        for scale in (1.0, 1.5, 2.0):
+            image = widget_icon(name, "#123456", 24, scale)
+            assert image.size == (round(24*scale), round(24*scale))
+            assert image is widget_icon(name, "#123456", 24, scale)
+
+    # diagnóstico: la causa de un error en palabras, debajo del traceback
+    assert "desconectó" in causa(RuntimeError("Error 0x88890004"))
+    assert "Privacidad" in causa(RuntimeError("Error 0x80070005"))
+    e_ = PermissionError(13, "x"); e_.winerror = 32
+    assert "otro proceso" in causa(e_)
+    e_ = OSError(28, "No space left on device")
+    assert causa(e_) == "disco lleno" and causa(ValueError("raro")) == "" and causa(None) == ""
+    assert "260" in causa(FileNotFoundError(2, "x", "C:\\" + "a" * 250))
+    try:
+        raise RuntimeError("Error 0x88890004")
+    except RuntimeError:
+        rec_ = logging.LogRecord("tmn", logging.ERROR, "", 0, "captura", None, sys.exc_info())
+    assert "Causa probable: se desconectó" in _Formato("%(message)s").format(rec_)
+    # modo diagnóstico: cada paso con su tiempo, solo si está prendido
+    vistos = []
+    h_ = logging.Handler(); h_.emit = lambda r: vistos.append(r.getMessage()); log.addHandler(h_)
+    apply_debug({"debug": False})
+    with timed("paso"):
+        pass
+    assert vistos == [], "apagado no anota"
+    apply_debug({"debug": True})
+    with timed("paso"):
+        pass
+    with timed("rápido", 5):
+        pass
+    try:
+        with timed("roto"):
+            1 / 0
+    except ZeroDivisionError:
+        pass
+    assert vistos[0].startswith("paso: 0.") and len(vistos) == 2 and "roto: falló" in vistos[1]
+    apply_debug({}); log.removeHandler(h_)
     # relevo de modelo: solo salta a uno que la cuenta ve de verdad, y no da vueltas en círculo
     global CHAT
     ns = __import__("types").SimpleNamespace
@@ -2976,6 +5197,19 @@ def selftest():
     assert _retryable(minuto)
     caido = Exception("boom"); caido.status_code = 503
     assert _retryable(caido)
+    # Groq preferido con relevo: el 429 por minuto se espera las 4 veces, no se va a Gemini a la 2ª
+    n_ = []
+    def _crea(**k):
+        n_.append(1)
+        if len(n_) < 4:
+            raise minuto
+        return ns(choices=[ns(finish_reason="stop", message=ns(content="ok"))])
+    gq = ns(modelo="openai/gpt-oss-120b", relevo=object(), chat=ns(completions=ns(create=_crea)))
+    zz, time.sleep = time.sleep, lambda s: None
+    try:
+        assert chat(gq, "s", "u") == "ok" and len(n_) == 4
+    finally:
+        time.sleep = zz
 
     assert switch_chat(fake) and CHAT == CHAT_ALT[-1]
     assert not switch_chat(fake)      # ya estamos en el único que existe: no hay a dónde saltar
@@ -3016,8 +5250,14 @@ def selftest():
             (1.2, "Los demás", "que nos lo resuelvan pronto porque están amarradas allá"),
             (30.0, "Yo", "esto lo dije yo solo y nadie más lo dijo"),
             (60.0, "Yo", "ok")]                                  # corto: se deja siempre
+    vistos = []
+    h_ = logging.Handler(); h_.emit = lambda r: vistos.append(r.getMessage()); log.addHandler(h_)
+    apply_debug({"debug": True})
     kept, echo, aporte = drop_echo(segs, "Yo")
+    apply_debug({}); log.removeHandler(h_)
     assert [t for t, _, _ in kept] == [1.2, 30.0, 60.0], kept    # se queda la copia del loopback
+    assert vistos == ["eco: 0s 'esperemos que nos lo resuelvan pronto porque están amarradas' "
+                      "<- 1s 'que nos lo resuelvan pronto porque están amarradas allá'"], vistos
     assert 0.4 < echo < 0.5 and aporte > ECHO_MIN, (echo, aporte)  # hablás: se separa
     twins = [(t, l, "los dos canales dicen exactamente lo mismo") for t, l in
              ((0.0, "Yo"), (0.5, "Los demás"), (10.0, "Yo"), (10.4, "Los demás"))]
@@ -3117,7 +5357,7 @@ def selftest():
     # A ojo no se nota (el halo solo aparece 140 ms al tocar), así que va acá: es geometría pura.
     W, H, R, V = Widget.W, Widget.H, Widget.R, vars(Widget)
     areas = {k: (V[k] - Widget.HALO, V[k] + Widget.HALO)
-             for k in ("MIC", "SHOT", "PAUSE", "NOTE", "GEAR", "EXPAND", "QUIT")}
+             for k in ("MIC", "SHOT", "PAUSE", "ASK", "NOTE", "GEAR", "EXPAND", "QUIT")}
     areas["REC"] = (Widget.REC - Widget.RECR, Widget.REC + Widget.RECR)
     for a, b in ((a, b) for a in areas for b in areas if a < b):
         gap = max(areas[a][0], areas[b][0]) - min(areas[a][1], areas[b][1])
@@ -3128,7 +5368,7 @@ def selftest():
                 assert in_pill(x, y, W, H, R), f"el halo de {k} se sale del pill en ({x},{y})"
     # y el bloque del reloj no puede llegar a meterse debajo del primer botón
     assert Widget.CLOCK + 103 <= min(areas["MIC"]), "el estado se solapa con el micro"
-    assert Widget.SEP == (areas["PAUSE"][1] + areas["NOTE"][0]) // 2, \
+    assert Widget.SEP == (areas["ASK"][1] + areas["NOTE"][0]) // 2, \
         "el separador tiene que quedar centrado entre los dos grupos, no pegado a uno"
     assert in_pill(Widget.GRIP - 2, 21, W, H, R), "el asa de arrastre se sale por la izquierda"
     assert Widget.TAB_W < Widget.W and Widget.EAR <= Widget.R
@@ -3140,13 +5380,48 @@ def selftest():
     busy = {"status": "done", "stage": "Resumiendo… 2/4", "pid": 999999999}
     assert _stale(busy) and _view(busy)["stage"] == ""   # un resumen huérfano no gira para siempre
     assert not _stale({"status": "done", "stage": "", "pid": 999999999})
+    assert _acta_huerfana(dict(busy, transcript="hola")), "se cerró resumiendo: se retoma"
+    assert not _acta_huerfana(dict(busy, transcript="hola", summary="ACTA"))
+    assert not _acta_huerfana({"status": "done", "stage": "Resumiendo…", "pid": os.getpid(),
+                               "transcript": "hola"}), "la está resumiendo un proceso vivo"
+    # capturas en los .md: una imagen por captura citada, y el modelo no las ve ni las duplica
+    fl = {"S001/E001": "S001/captura-001.png", "S002/E003": "S002/captura-003.png"}
+    doc = con_capturas("## Decisiones\n- prefijo IoT (S001, S001/E001)\n- otra S001/E001 y S009/E1"
+                       "\n- diagrama S002/E003", fl)
+    assert doc == ("## Decisiones\n- prefijo IoT (S001, S001/E001)\n![](../media/S001/captura-001.png)"
+                   "\n- otra S001/E001 y S009/E1\n- diagrama S002/E003\n"
+                   "![](../media/S002/captura-003.png)\n"), doc
+    assert "![](" not in sin_capturas(doc) and con_capturas(doc, fl) == doc, "rehacerlo no duplica"
 
-    global NOTAS, SETTINGS_PATH              # todo de juguete, no toca las notas reales
+    global LIB, NOTAS, SETTINGS_PATH         # todo de juguete, no toca las notas reales
     import tempfile
-    NOTAS = tempfile.mkdtemp()
-    SETTINGS_PATH = os.path.join(NOTAS, "settings.json")
 
-    save_settings({"keep_audio": True, "label_speakers": False, "theme": "light", "key": "gsk_x"})
+    # 4: lo que estaba suelto en notas/ pasa a notas/.app y las capturas viejas a eventos
+    LIB = tempfile.mkdtemp(); NOTAS = os.path.join(LIB, ".app")
+    store_session({"id": "20260101_100000", "name": "vieja"})
+    for f in ("20260101_100000.json", "20260101_100000.wav", "20260101_100000_shot01.png",
+              "20260101_100000_shot02.png", "takemynotes-widget.log", "mio.txt"):
+        src = os.path.join(NOTAS, f)
+        if not os.path.exists(src):
+            open(src, "w").close()
+        os.replace(src, os.path.join(LIB, f))
+    migrate_app_dir()
+    assert sorted(os.listdir(LIB)) == [".app", "mio.txt"], os.listdir(LIB)
+    s_ = load_session("20260101_100000")
+    assert [(e["id"], e["offset"], e["file"]) for e in s_["events"]] == [
+        ("E001", None, ".app/20260101_100000_shot01.png"),
+        ("E002", None, ".app/20260101_100000_shot02.png")], s_["events"]
+    assert os.path.exists(os.path.join(LIB, s_["events"][1]["file"]))
+    antes = {f: os.path.getmtime(os.path.join(NOTAS, f)) for f in os.listdir(NOTAS)}
+    migrate_app_dir()                                   # otra vez: no cambia nada
+    assert antes == {f: os.path.getmtime(os.path.join(NOTAS, f)) for f in os.listdir(NOTAS)}
+
+    LIB = tempfile.mkdtemp(); NOTAS = os.path.join(LIB, ".app")
+    os.makedirs(NOTAS)
+    SETTINGS_PATH = os.path.join(LIB, "settings.json")
+
+    save_settings({"keep_audio": True, "label_speakers": False, "theme": "light", "key": "gsk_x",
+                   "ask_record": False})   # el widget del test no abre el micro real
     st = load_settings()                     # ida y vuelta por disco, con la key cifrada
     assert st["key"] == "gsk_x" and st["keep_audio"] and not st["label_speakers"]
     assert dark_mode("dark") and not dark_mode("light")
@@ -3165,23 +5440,68 @@ def selftest():
     c = chat_client({"key": "gsk_x", "gemini_key": "AIza_x"})
     assert (c.modelo, c.trozo, c.tope) == (GEMINI_CHAT, GEMINI_CHARS, GEMINI_OUT)
     assert str(c.base_url).startswith(GEMINI_URL[:40]), c.base_url
-    assert c.relevo is not None and c.relevo.modelo == CHAT   # y Groq espera detrás
-    assert chat_client({"gemini_key": "AIza_x"}).relevo is None    # sin key de Groq no hay relevo
+    cadena, x = [], c
+    while x is not None:
+        cadena.append(x.modelo); x = x.relevo
+    assert cadena == GEMINI_ALT + [CHAT], cadena      # los Gemini en orden, y Groq al final
+    x = chat_client({"gemini_key": "AIza_x"})    # sin key de Groq: la cadena termina en Gemini
+    while x.relevo is not None:
+        x = x.relevo
+    assert x.modelo == GEMINI_ALT[-1]
     # modelo fijado a mano: manda sobre el preferido, pero el relevo entra con el suyo, que es
     # el único que se sabe que existe (si el nombre elegido está mal, el relevo tiene que salvar)
     c2 = chat_client({"key": "gsk_x", "gemini_key": "AIza_x", "chat_model": "gemini-otro"})
-    assert c2.modelo == "gemini-otro" and c2.relevo.modelo == CHAT
+    assert c2.modelo == "gemini-otro" and c2.relevo.modelo == GEMINI_ALT[0]
     assert chat_client({"key": "gsk_x", "chat_model": "  otro  "}).modelo == "otro"
+    # un modelo de Groq elegido con las dos keys: resume Groq, Gemini de relevo
+    c3 = chat_client({"key": "gsk_x", "gemini_key": "AIza_x", "chat_model": "openai/gpt-oss-120b"})
+    assert (c3.modelo, c3.trozo, c3.relevo.modelo) == ("openai/gpt-oss-120b", CHAT_CHARS, GEMINI_CHAT)
+    assert c3.relevo.relevo is None, "el relevo no tiene relevo: no da vueltas en círculo"
 
     # el relevo repite el trabajo entero con el otro proveedor, no lo continúa a medias
     vistos = []
     def falla_con_gemini(cl, *a):
         vistos.append(cl.modelo)
-        if cl.modelo == GEMINI_CHAT:
+        if cl.modelo.startswith("gemini"):
             raise RuntimeError("cuota diaria agotada")
         return "acta"
     assert con_relevo(falla_con_gemini, c, "notas", "texto", None) == "acta"
-    assert vistos == [GEMINI_CHAT, CHAT], vistos
+    assert vistos == GEMINI_ALT + [CHAT] and c.respondio == CHAT, vistos
+    vistos.clear()                           # Lite con 503: contesta el segundo, no se va a Groq
+    def solo_lite_falla(cl, *a):
+        vistos.append(cl.modelo)
+        if cl.modelo == GEMINI_CHAT:
+            raise RuntimeError("503")
+        return "acta"
+    assert con_relevo(solo_lite_falla, c, "n", "t", None) == "acta"
+    assert vistos == GEMINI_ALT[:2] and c.respondio == GEMINI_ALT[1], vistos
+    # 17/12: soundcard espera audio de a 20 ms como mínimo, no de a 0,75 (15 % de un núcleo)
+    with com_mta():
+        import soundcard.mediafoundation as mf
+    t0 = time.perf_counter()
+    mf.time.sleep(0.0007)
+    assert mf.time is _SC_TIME and time.perf_counter() - t0 >= 0.018 and mf.time.time is time.time
+    # auditoría 17/12: Gemini colgado no se reintenta (ni el último, sin relevo), y el título
+    # también pasa por la cadena
+    class APITimeoutError(Exception):
+        pass
+    llamadas = []
+    def colgado(**kw):
+        llamadas.append(kw["model"])
+        raise APITimeoutError("timed out")
+    def responde(**kw):
+        llamadas.append(kw["model"])
+        return ns(choices=[ns(message=ns(content="Junta de ventas"), finish_reason="stop")])
+    solo = ns(chat=ns(completions=ns(create=colgado)), modelo=GEMINI_CHAT, relevo=None)
+    try:
+        chat(solo, "s", "u")
+        raise AssertionError("tenía que propagar")
+    except APITimeoutError:
+        pass
+    assert llamadas == [GEMINI_CHAT], llamadas
+    llamadas.clear()
+    solo.relevo = ns(chat=ns(completions=ns(create=responde)), modelo=GEMINI_ALT[1], relevo=None)
+    assert name_session(solo, "Yo: hola") == "Junta de ventas" and llamadas == GEMINI_ALT[:2]
     def siempre_falla(cl, *a):
         raise RuntimeError("los dos caídos")
     try:                                     # sin relevo, el error sube: no se traga en silencio
@@ -3213,6 +5533,8 @@ def selftest():
 
     api = Api()                                                   # la capa que consume la UI
     th = load_settings()["theme"]                                 # posición del widget:
+    api.save_settings(True, True, "", "raro")                     # 17/12: el tema por defecto
+    assert load_settings()["theme"] == "dark"                     # es oscuro (aspecto DevFlow)
     assert api.save_settings(True, True, "", th, edge="left")["edge"] == "left"
     assert api.save_settings(True, True, "", th, edge="arriba")["edge"] == "left"   # inválido: no toca
     assert api.save_settings(True, True, "", th)["edge"] == "left"                  # None: no toca
@@ -3260,6 +5582,34 @@ def selftest():
     _patch("s5", pid=os.getpid())                    # viva: la está transcribiendo este proceso
     assert list(retryable_sessions()) == []
     os.remove(spath("s5")); os.remove(chan_path("s5", "loop"))
+    # 22/10: se cerró el widget entre la transcripción y el .wav; quedaron los canales
+    store_session({"id": "s5b", "status": "done", "stage": "Resumiendo…", "pid": os.getpid()})
+    write_mono(chan_path("s5b", "mic"), np.zeros(SR, "float32"))
+    assert not _audio_huerfano(load_session("s5b")), "la está resumiendo: no se toca"
+    _patch("s5b", stage=None)
+    assert _audio_huerfano(load_session("s5b"))
+    _patch("s5b", stage=GUARDANDO, pid=999999999)   # murió también el que la rescataba
+    assert _audio_huerfano(load_session("s5b"))
+    _patch("s5b", pid=os.getpid())
+    assert not _audio_huerfano(load_session("s5b")), "la está rescatando este proceso"
+    _patch("s5b", stage="Resumiendo…", pid=999999999, transcript="hola")
+    assert not _audio_huerfano(load_session("s5b")), "primero el acta, si no se pierde"
+    assert _acta_huerfana(load_session("s5b"))
+    _patch("s5b", stage=None)
+    cerrar_audio("s5b", [chan_path("s5b", "mic")], True)
+    assert wav_frames(os.path.join(NOTAS, "s5b.wav")) == SR and not _audio_huerfano(load_session("s5b"))
+    # modo diagnóstico: los canales se renombran en vez de borrarse, y el barrido no los ve
+    write_mono(chan_path("s5b", "mic"), np.zeros(SR, "float32"))
+    apply_debug({"debug": True})
+    cerrar_audio("s5b", [chan_path("s5b", "mic")], False)
+    apply_debug({})
+    dbg = os.path.join(NOTAS, "s5b_mic.wav")
+    assert os.path.exists(dbg) and not os.path.exists(chan_path("s5b", "mic"))
+    assert not _audio_huerfano(load_session("s5b"))
+    spk = os.path.join(NOTAS, "s5b_spk01.png"); open(spk, "wb").close()   # H3a, 23/10
+    assert api.delete_session("s5b")["ok"] and not os.path.exists(dbg), "borrar se lo lleva"
+    assert not os.path.exists(spk), "y las capturas sin borde"
+    assert not os.path.exists(os.path.join(NOTAS, "s5b.wav"))
     logging.disable(logging.CRITICAL)     # el hilo que arranca falla (wav de juguete) y logea
     assert api.retry_transcription("s4")["ok"] is True           # a mano siempre se puede
     assert load_session("s4")["retries"] == 0                    # y le devuelve los intentos
@@ -3273,20 +5623,21 @@ def selftest():
     wav = os.path.join(NOTAS, "s6.wav")
     write_mono(wav, np.zeros(SR // 10, "float32"))
     assert api.get_session("s6")["paths"]["audio"] == wav
-    assert not api.open_path(os.path.join(BASE, "settings.json"))["ok"], "solo notas/"
+    assert not api.open_path(os.path.join(BASE, "takemynotes.py"))["ok"], "solo notas/"
     assert not api.open_path(os.path.join(NOTAS, "no-existe.wav"))["ok"]
     assert api.delete_audio("s6")["paths"]["audio"] == ""          # se borra solo el .wav
     assert not os.path.exists(wav) and os.path.exists(spath("s6"))
-    assert shots("s6") == []
+    assert api.get_session("s6")["paths"]["shots"] == []
     grab_png(os.path.join(NOTAS, "s6_shot01.png"))                 # captura real del escritorio
-    assert shots("s6") == [os.path.join(NOTAS, "s6_shot01.png")]
-    assert api.get_session("s6")["paths"]["shots"] == shots("s6")
+    _patch("s6", events=[{"id": "E001", "type": "capture", "offset": 1.0,
+                          "file": ".app/s6_shot01.png"}])
+    assert api.get_session("s6")["paths"]["shots"] == [os.path.join(NOTAS, "s6_shot01.png")]
     # las URLs solo existen con el servidor de medios levantado (la ventana, no el widget)
     assert api.get_session("s6")["paths"]["shot_urls"] == [""]
     global MEDIA_BASE
     MEDIA_BASE = "http://127.0.0.1:1/tok/"
     P = api.get_session("s6")["paths"]
-    assert P["shot_urls"] == ["http://127.0.0.1:1/tok/s6_shot01.png"], P["shot_urls"]
+    assert P["shot_urls"] == ["http://127.0.0.1:1/tok/.app/s6_shot01.png"], P["shot_urls"]
     assert P["audio_url"] == "", "sin .wav no hay URL de audio"
     write_mono(wav, np.zeros(SR // 10, "float32"))
     assert api.get_session("s6")["paths"]["audio_url"].endswith("/s6.wav")
@@ -3309,16 +5660,149 @@ def selftest():
                      # %2F y no "/": si no, urllib normaliza el .. antes de mandarlo y el guard
                      # de _resolve() (el que importa) nunca se ejerce
                      (MEDIA_BASE + "..%2Fsettings.json", "salir de notas/ con .."),
-                     (MEDIA_BASE + "sub%2Fdir%2Fx.wav", "una subcarpeta"),
+                     (MEDIA_BASE + "settings.json", "algo que no es audio ni imagen"),
                      (otro_token + "s6.wav", "un token que no es")):
         try:
             urlopen(bad).read()
             assert False, "el servidor de medios aceptó " + why
         except HTTPError as e:
             assert e.code == 404, (why, e.code)
+    with urlopen(api.get_session("s6")["paths"]["shot_urls"][0]) as r:   # captura en subcarpeta
+        assert r.status == 200 and r.headers["Content-Type"] == "image/png"
     MEDIA_BASE = ""
     api.delete_session("s6")                                       # y se lleva las capturas
-    assert not os.path.exists(spath("s6")) and shots("s6") == []
+    assert not os.path.exists(spath("s6"))
+    assert not os.path.exists(os.path.join(NOTAS, "s6_shot01.png"))
+
+    # 5: publicar al árbol Empresa/Proyecto, e importar (portable)
+    import shutil
+    pid_ = "20261002_130652"
+    for n in (1, 2):
+        grab_png(os.path.join(NOTAS, f"{pid_}_shot{n:02d}.png"))
+    store_session({"id": pid_, "name": "Reunión inicial", "date": "2026-10-02", "time": "13:06",
+                   "dur": 120, "status": "done", "notes": "ojo con el SKU",
+                   "transcript": "Yo: hola\n\nLos demás: el presupuesto", "summary": "ACTA",
+                   "chat": [{"q": "x", "a": "y"}], "minuta": "# Minuta · Reunión inicial",
+                   "segments": [{"id": 0, "start": 0.0, "end": 5.0, "speaker": "Yo", "text": "hola"},
+                                {"id": 1, "start": 90.0, "end": 95.0, "speaker": "Los demás",
+                                 "text": "el presupuesto"}],
+                   "events": [{"id": "E001", "type": "capture", "offset": 3.0,
+                               "file": f".app/{pid_}_shot01.png"},
+                              {"id": "E002", "type": "capture", "offset": 92.5,
+                               "file": f".app/{pid_}_shot02.png"}]})
+    publish(pid_)
+    B = os.path.join(LIB, INBOX)
+    src = os.path.join(B, "sesiones", "S001_2026-10-02_reunion-inicial.json")
+    assert os.path.exists(src) and os.path.exists(os.path.join(B, "media", "S001", "captura-002.webp"))
+    assert all(os.path.isdir(os.path.join(B, x)) for x in SUBDIRS)
+    assert not os.path.exists(os.path.join(NOTAS, f"{pid_}_shot01.png")), "las capturas se mueven"
+    from PIL import Image as _I
+    with _I.open(os.path.join(B, "media", "S001", "captura-001.webp")) as im_:
+        assert im_.format == "WEBP" and im_.size[0] > 100, "WebP de verdad"
+    pub = load_json(src)
+    assert not {"summary", "minuta", "chat"} & set(pub), "la fuente no lleva nada de la IA"
+    assert [e["segment_id"] for e in pub["events"]] == [0, 1]
+    assert pub["events"][0]["file"] == "../media/S001/captura-001.webp"
+    assert load_json(os.path.join(B, "media", "S001", "capturas.json"))[1] == {
+        "file": "captura-002.webp", "session_id": "S001", "event_id": "E002"}
+    assert open(os.path.join(B, "minutas", "S001_2026-10-02_reunion-inicial.md"),
+                encoding="utf-8").read().startswith("# Minuta")
+    MEDIA_BASE = start_media_server()                   # 5a.9: la ventana no queda ciega
+    P = api.get_session(pid_)["paths"]
+    assert P["shots"][0].endswith(os.path.join("media", "S001", "captura-001.webp")), P["shots"]
+    with urlopen(P["shot_urls"][1]) as r:
+        assert r.status == 200
+    MEDIA_BASE = ""
+    api.rename_session(pid_, "Kickoff ADM")             # mismo S001, otro slug, sin duplicados
+    assert sorted(os.listdir(os.path.join(B, "sesiones"))) == ["S001_2026-10-02_kickoff-adm.json"]
+    src = os.path.join(B, "sesiones", "S001_2026-10-02_kickoff-adm.json")
+    tr = load_json(src)["transcription"]
+    _patch(pid_, segments=[dict(g, text="otro") for g in load_session(pid_)["segments"]])
+    publish(pid_)                                       # publicar dos veces no cambia lo transcrito
+    assert load_json(src)["transcription"] == tr
+    _patch(pid_, segments=tr["segments"])
+    api.rename_speaker(pid_, "Los demás", "Acme")       # el hablante sí sigue al usuario
+    g1 = load_json(src)["transcription"]["segments"][1]
+    assert g1["speaker"] == "Acme" and g1["text"] == "el presupuesto", g1
+    assert load_json(src)["transcription"]["text"] == "Yo: hola\n\nAcme: el presupuesto", \
+        "el texto publicado sigue al hablante, igual que los segmentos"
+    _patch(pid_, project="B/C"); publish(pid_)          # mover: S001 en la carpeta nueva
+    C = os.path.join(LIB, "B", "C")
+    assert os.path.exists(os.path.join(C, "sesiones", "S001_2026-10-02_kickoff-adm.json"))
+    assert os.path.exists(os.path.join(C, "media", "S001", "captura-001.webp"))
+    assert not os.path.exists(B), "la Bandeja vacía se borra"
+    os.replace(NOTAS, NOTAS + "_bak"); os.makedirs(NOTAS)   # otra instalación: solo la bóveda
+    assert import_library() == 1 and import_library() == 0
+    s_ = load_session(pid_)
+    assert s_["project"] == "B/C" and s_["name"] == "Kickoff ADM" and s_["notes"] == "ojo con el SKU"
+    assert s_["minuta"] == "# Minuta · Reunión inicial" and s_["summary"] == ""
+    assert [e["file"] for e in s_["events"]] == ["B/C/media/S001/captura-001.webp",
+                                                 "B/C/media/S001/captura-002.webp"]
+    assert s_["turns"][1]["who"] == "Acme" and "Acme: el presupuesto" in s_["transcript"]
+    # una captura que ya estaba publicada como .png se queda .png (el resumen la cita así)
+    viejo = os.path.join(LIB, "Z", "Y", "media", "S001")
+    os.makedirs(viejo); grab_png(os.path.join(viejo, "captura-001.png"))
+    store_session({"id": "20260901_090000", "status": "done", "transcript": "x", "project": "Z/Y",
+                   "events": [{"id": "E001", "type": "capture", "offset": 1.0,
+                               "file": "Z/Y/media/S001/captura-001.png"}]})
+    publish("20260901_090000")
+    assert sorted(os.listdir(viejo)) == ["captura-001.png", "capturas.json"], os.listdir(viejo)
+    shutil.rmtree(os.path.join(LIB, "Z")); os.remove(spath("20260901_090000"))
+    # mover a un proyecto donde ya hay un S001: pasa a S002, y la minuta con él
+    store_session({"id": "20261001_080000", "name": "Otra", "date": "2026-10-01",
+                   "status": "done", "transcript": "x", "project": "B/E"})
+    publish("20261001_080000")
+    _patch(pid_, minuta="Sesión: S001\n- Evidencia S001/E001", project="B/E"); publish(pid_)
+    E_ = os.path.join(LIB, "B", "E")
+    mm = open(os.path.join(E_, "minutas", "S002_2026-10-02_kickoff-adm.md"), encoding="utf-8").read()
+    assert "Sesión: S002" in mm and "S002/E001" in mm and "S001" not in mm, mm
+    assert "![](" not in mm, "la minuta no lleva fotos"
+    api.delete_session("20261001_080000")
+    api.delete_session(pid_)                            # borrada no resucita al importar
+    assert import_library() == 0 and not os.path.exists(spath(pid_))
+    assert not os.path.exists(os.path.join(LIB, "B")), "proyecto vacío: se borra"
+    shutil.rmtree(NOTAS); os.replace(NOTAS + "_bak", NOTAS)
+    os.remove(spath(pid_))                              # la copia apartada todavía la tenía
+
+    # 7: proyecto desde la pestaña Info (saneado), y la lista lo trae
+    store_session({"id": "20261003_090000", "name": "Con proyecto", "date": "2026-10-03",
+                   "status": "done", "transcript": "Yo: hola Melaza"})
+    r = api.set_project("20261003_090000", " A/B:C. ", "scada, medidor virtual")
+    assert r["project"] == "A/BC" and r["tags"] == ["scada", "medidor virtual"], r
+    assert clean_project("x" * 50 + "/y") == "x" * 40 + "/y"
+    assert os.path.isdir(os.path.join(LIB, "A", "BC", "sesiones"))
+    assert list_projects() == ["A/BC"] and api.get_session("20261003_090000")["projects"] == ["A/BC"]
+    m = {x["id"]: x for x in api.list_sessions()}["20261003_090000"]
+    assert m["project"] == "A/BC" and m["tags"] == ["scada", "medidor virtual"], m
+    assert search_index("BC")[0][0] == "20261003_090000", "el proyecto se busca"
+    # 8: la búsqueda dice en qué minuto
+    _patch("20261003_090000", segments=[{"id": 0, "start": 0, "end": 5, "speaker": "Yo", "text": "hola"},
+                                        {"id": 1, "start": 90, "end": 99, "speaker": "Yo",
+                                         "text": "el Presupuesto de zanahorias"}],
+           transcript="Yo: hola\n\nYo: el Presupuesto de zanahorias")
+    assert api.search("zanahorias")[0]["at"] == 90
+    assert hit_at(load_session("20261003_090000"), "zanahorias ventas") == 90, "cae a la primera"
+    assert hit_at({"turns": [{"t": 12.0, "who": "Yo", "text": "Reunión"}]}, "reunion") == 12.0
+    # F4.2: el texto de las capturas se busca y lleva al minuto de la captura
+    from PIL import Image, ImageDraw, ImageFont
+    im = Image.new("RGB", (900, 220), "white")
+    ImageDraw.Draw(im).text((30, 70), "Buscar por SKU 4711", fill="black",
+                            font=ImageFont.truetype("arial.ttf", 64))
+    im.save(os.path.join(NOTAS, "ocr_shot01.png"))
+    assert any("SKU" in x for x in ocr_png(os.path.join(NOTAS, "ocr_shot01.png"))), "OCR de Windows"
+    _patch("20261003_090000", events=[{"id": "E001", "type": "capture", "offset": 42.0,
+                                       "file": ".app/ocr_shot01.png"}])
+    assert ocr_events("20261003_090000") == 1 and ocr_events("20261003_090000") == 0
+    s_ = load_session("20261003_090000")
+    assert "SKU" in s_["events"][0]["ocr"], s_["events"]
+    assert api.search("sku")[0]["at"] == 42.0, "lo que solo se vio en pantalla lleva a la captura"
+    assert "en pantalla: Buscar por SKU" in eventos_txt(s_, "S001")
+    publish("20261003_090000")
+    lib_ = load_session("20261003_090000")["lib"]
+    caps_ = load_json(os.path.join(LIB, lib_["dir"], "media", lib_["code"], "capturas.json"))
+    assert "SKU" in caps_[0]["description"], caps_
+    assert ocr_png(os.path.join(NOTAS, "no-existe.png")) == []
+    api.delete_session("20261003_090000")
 
     api.delete_session("s1")                                       # borra JSON + fila del índice
     assert not os.path.exists(spath("s1"))
@@ -3419,6 +5903,35 @@ def selftest():
     assert calls[0]["max_completion_tokens"] == TRAMO_OUT and calls[-1]["max_completion_tokens"] == CHAT_OUT
     assert calls[0]["extra_body"] == {"reasoning_effort": "low"} and calls[-1]["extra_body"] is None
     assert final.startswith("FECHA DE LA REUNIÓN: 30/09/2026") and calls[0]["temperature"] == TEMP
+    # 23/10: lo que cabe en el acta se mide con SUM_SYS y las notas adentro, no solo el texto
+    for largo, n in ((60, 1), (100, 2)):
+        calls = []
+        fc = fake_chat(["- a", "TÍTULO: T\n\nacta"] if n == 2 else "TÍTULO: T\n\nacta", calls)
+        fc.trozo, fc.tramo_out, fc.modelo = len(SUM_SYS) + 150, TRAMO_OUT, CHAT
+        _summarize(fc, "", "x" * largo)
+        assert len(calls) == n, (largo, len(calls))
+        assert sum(len(m["content"]) for m in calls[-1]["messages"]) <= fc.trozo
+    # 09/11: un tramo que da 413 se parte en dos y sigue; uno chico que da 413 no se parte más
+    calls, e413 = [], Exception("413"); e413.status_code = 413
+    def create(**kw):
+        calls.append(len(kw["messages"][1]["content"]))
+        if len(calls) == 1:
+            raise e413
+        return ns(choices=[ns(message=ns(content="- ok"), finish_reason="stop")])
+    fc = ns(chat=ns(completions=ns(create=create)))
+    fc.trozo, fc.tramo_out, fc.modelo = len(SUM_SYS) + 3000, TRAMO_OUT, CHAT
+    assert _summarize(fc, "", "\n\n".join(["y" * 1400] * 4)) == "- ok"
+    assert len(calls) == 4 and calls[1] < calls[0], calls     # 413, dos mitades, acta
+    calls.clear()
+    fc.trozo = len(SUM_SYS) + 1500
+    try:
+        _summarize(fc, "", "\n\n".join(["y" * 400] * 4))
+        raise AssertionError("un tramo chico con 413 tiene que fallar, no partirse sin fin")
+    except Exception as e:
+        assert e is e413
+    # 10/11: lo que se pidió (con su respuesta) y las cifras tienen sección propia; «sí se
+    # puede» no es DECIDIDO, y las muletillas no son preguntas abiertas
+    assert all(k in SUM_SYS for k in ("PEDIDOS:", "CIFRAS:", "no es una decisión", "¿se acuerdan?"))
     # el título viene en la primera línea del acta: un request menos
     assert split_title("TÍTULO: Junta de ventas\n\nQUIÉNES\n- x") == ("Junta de ventas", "QUIÉNES\n- x")
     assert split_title('**Título:** "Plan Q3".\nDECIDIDO') == ("Plan Q3", "DECIDIDO")
@@ -3445,6 +5958,49 @@ def selftest():
                                                                         "definir fecha"]
     assert api.toggle_done("s10", 1)["done"] == []
 
+    # P2 (10/11): el acta del relevo es provisoria y el barrido la rehace con Gemini
+    g = chat_client({"key": "gsk_x", "gemini_key": "AIza_x"})
+    g.respondio = CHAT
+    marca = marca_relevo(g)
+    assert marca and marca["modelo"] == CHAT and marca["n"] == 0
+    g.respondio = GEMINI_CHAT
+    assert marca_relevo(g) is None, "contestó Gemini: no es provisoria"
+    g.respondio = GEMINI_ALT[1]
+    assert marca_relevo(g) is None, "otro Gemini de la cadena tampoco"
+    gq = chat_client({"key": "gsk_x", "gemini_key": "AIza_x", "chat_model": "openai/gpt-oss-120b"})
+    gq.respondio = "openai/gpt-oss-120b"
+    assert marca_relevo(gq) is None, "gpt-oss elegido a propósito no es provisorio"
+    store_session({"id": "s8", "status": "done", "transcript": "Yo: hola"})
+    store_summary("s8", "TÍTULO: T\n\nDECIDIDO\n- de gpt-oss", dict(marca, t=0))
+    assert _acta_mejorable(load_session("s8")), "pasaron las esperas: toca rehacer"
+    assert not _acta_mejorable(dict(load_session("s8"), done=[0])), "tildó acciones: no se toca"
+    assert not _acta_mejorable(dict(load_session("s8"), minuta="M")), "hay minuta: no se toca"
+    assert not _acta_mejorable(load_session("s8"), now=REHACER[0] - 1), "todavía no"
+    cc, respuestas = chat_client, [RuntimeError("503"), "TÍTULO: T\n\nDECIDIDO\n- de Gemini"]
+    def gemini_falso(st=None):
+        def create(**kw):
+            r = respuestas.pop(0)
+            if isinstance(r, Exception):
+                raise r
+            return ns(choices=[ns(message=ns(content=r), finish_reason="stop")])
+        f = ns(chat=ns(completions=ns(create=create)), relevo=None, modelo=GEMINI_CHAT,
+               trozo=GEMINI_CHARS, tope=GEMINI_OUT, tramo_out=None)
+        return f
+    globals()["chat_client"] = gemini_falso
+    try:
+        assert not rehacer_acta("s8"), "Gemini sigue con 503"
+        s8 = load_session("s8")
+        assert "de gpt-oss" in s8["summary"] and s8["acta_relevo"]["n"] == 1, s8
+        assert not _acta_mejorable(s8), "recién intentó: espera la segunda pausa"
+        assert _acta_mejorable(s8, now=time.time() + REHACER[1])
+        assert rehacer_acta("s8")
+        s8 = load_session("s8")
+        assert "de Gemini" in s8["summary"] and "acta_relevo" not in s8, "mejorada y sin marca"
+        _patch("s8", acta_relevo=dict(marca, n=len(REHACER), t=0))
+        assert not _acta_mejorable(load_session("s8")), "tres intentos y se deja"
+    finally:
+        globals()["chat_client"] = cc
+
     # 4.9: "Los demás" -> "Acme" solo en la etiqueta, nunca dentro de lo que se dijo
     store_session({"id": "s9", "turns": [{"t": 0, "who": "Los demás", "text": "hola"},
                                          {"t": 1, "who": "Yo", "text": "Los demás: no"}],
@@ -3455,25 +6011,89 @@ def selftest():
     assert s9["transcript"] == "Acme SA: hola\n\nYo: Los demás: no", s9["transcript"]
     assert not api.rename_speaker("s9", "Yo", "  ")["ok"]
 
-    # 7.3: la minuta sale del acta en un request y se guarda aparte
-    _patch("s9", summary="DECIDIDO\n- x", name="Junta", dur=1800)
+    # 7.3: la minuta sale del acta en un request y se guarda aparte; 6a: va a minutas/ con las
+    # capturas que cita
+    grab_png(os.path.join(NOTAS, "s9_shot01.png"))
+    _patch("s9", summary="DECIDIDO\n- x", name="Junta", dur=1800, status="done",
+           date="2026-10-02", segments=[{"id": 0, "start": 0, "end": 9, "speaker": "Yo",
+                                         "text": "miren el buscador por SKU"}],
+           events=[{"id": "E001", "type": "capture", "offset": 4.0, "file": ".app/s9_shot01.png"}])
     calls = []
-    api._chat = lambda: fake_chat("MINUTA DE REUNIÓN\n\nASISTENTES\n- Eric", calls)
+    api._chat = lambda: fake_chat("# Minuta · Junta\n## Referencias\n- S001/E001 · captura · "
+                                  "min 00:04 — el buscador", calls)
     r = api.minuta("s9")
     s9 = load_session("s9")
-    assert r["ok"] and s9["minuta"].startswith("MINUTA DE REUNIÓN") and "stage" not in s9
-    assert "ACTA:\nDECIDIDO" in calls[0]["messages"][1]["content"] and len(calls) == 1
-    assert "(Duración: 30 min)" in calls[0]["messages"][1]["content"]
+    assert r["ok"] and s9["minuta"].startswith("# Minuta") and "stage" not in s9
+    pedido = calls[0]["messages"][1]["content"]
+    assert "ACTA:\nDECIDIDO" in pedido and len(calls) == 1 and "(Duración: 30 min)" in pedido
+    assert "S001/E001 captura min 00:04 · lo que se decía: miren el buscador por SKU" in pedido
+    mdp = os.path.join(LIB, INBOX, "minutas", "S001_2026-10-02_junta.md")
+    mtxt = open(mdp, encoding="utf-8").read()
+    assert "S001/E001" in mtxt and "![](" not in mtxt, "cita la captura, sin la foto"
     api._chat = lambda: fake_chat(None)                  # falla: se reporta, no se traga
     assert not api.minuta("s9")["ok"] and load_session("s9")["min_error"]
     del api._chat
-    # 4.2: el acta sale de la app
-    md_path = api.export_md("s9")["path"]
-    assert md_path == os.path.join(NOTAS, "s9.md")
-    txt = open(md_path, encoding="utf-8").read()
-    assert txt.startswith("# Junta") and "## Minuta" in txt and "## Transcripción" in txt
+    # un acta que no cabe va entera, nunca recortada (y marcada hecha con su final perdido)
+    largo = [{"id": "20260801_100000", "lib": {"code": "S003"}, "summary": "A" * 100 + " FIN"},
+             {"id": "20260802_100000", "lib": {"code": "S004"}, "summary": "B"}]
+    for cabe_ in (30, -5):
+        t_, s_ids = _lote(largo, set(), cabe_)
+        assert t_.endswith("A FIN") and s_ids == ["20260801_100000"], (cabe_, t_[-20:], s_ids)
+    # F3.1: resumen del proyecto, solo con las actas nuevas y citando S###
+    for i, (sid_, acta) in enumerate((("20260801_100000", "DECIDIDO\n- usar sensores LoRa"),
+                                      ("20260815_100000", "DECIDIDO\n- piloto en cámara 3")), 1):
+        store_session({"id": sid_, "name": f"Junta {i}", "date": sid_[:4] + "-08-" + sid_[6:8],
+                       "status": "done", "transcript": "x", "summary": acta, "project": "ADM/Melaza"})
+        publish(sid_)
+    calls = []
+    api._chat = lambda: fake_chat("# ADM · Melaza\n## Decisiones\n- LoRa (S001)", calls)
+    r = api.project_summary("ADM/Melaza")
+    pmd = os.path.join(LIB, "ADM", "Melaza", "resumen", "proyecto.md")
+    assert r["ok"] and open(pmd, encoding="utf-8").read().startswith("# ADM · Melaza"), r
+    pedido = calls[0]["messages"][1]["content"]
+    assert "### S001 · 01/08/2026 · Junta 1" in pedido and "### S002 · 15/08/2026" in pedido
+    assert "DOCUMENTO ANTERIOR:\n(vacío)" in pedido
+    assert api.project_summary("ADM/Melaza")["msg"] == "El resumen ya está al día." and len(calls) == 1
+    store_session({"id": "20260901_100000", "name": "Junta 3", "date": "2026-09-01", "status": "done",
+                   "transcript": "x", "summary": "DECIDIDO\n- ampliar", "project": "ADM/Melaza"})
+    publish("20260901_100000")
+    api.project_summary("ADM/Melaza")                   # la siguiente: el anterior + solo la nueva
+    pedido = calls[1]["messages"][1]["content"]
+    assert "- LoRa (S001)" in pedido and "S003" in pedido and "### S001" not in pedido
+    assert not api.project_summary("")["ok"], "la Bandeja no tiene resumen de proyecto"
+    # F3.2: bugs nuevos con número propio, el existente se actualiza, uno inventado no se crea
+    api._chat = lambda: fake_chat("=== NUEVO ===\n# BUG-NNN · Sensor sin señal\nEstado: Abierto"
+                                  "\n=== NUEVO ===\n# BUG-NNN · Lectura duplicada", calls)
+    r = api.project_bugs("ADM/Melaza")
+    assert r["bugs"] == ["BUG-001", "BUG-002"], r
+    assert bugs_de("ADM/Melaza")["BUG-001"].startswith("# BUG-001 · Sensor sin señal")
+    assert "EVENTOS:" in calls[-1]["messages"][1]["content"]
+    assert api.project_bugs("ADM/Melaza")["msg"] == "Los bugs ya están al día."
+    assert apply_bugs("ADM/Melaza", "=== BUG-001 ===\n# BUG-001 · Sensor sin señal\nEstado: "
+                      "Resuelto\n=== BUG-099 ===\n# inventado") == ["BUG-001"]
+    assert "Resuelto" in bugs_de("ADM/Melaza")["BUG-001"] and "BUG-099" not in bugs_de("ADM/Melaza")
+    assert apply_bugs("ADM/Melaza", "SIN CAMBIOS") == []
+    # F3.3: el acta trae sus temas y la minuta cita la reunión anterior donde ya salieron
+    assert split_temas("DECIDIDO\n- x\n\nTEMAS: sensores LoRa, reporte diario.") == (
+        ["sensores LoRa", "reporte diario"], "DECIDIDO\n- x")
+    assert split_temas("sin temas") == ([], "sin temas")
+    store_session({"id": "20260920_100000", "name": "Junta 4", "date": "2026-09-20", "status": "done",
+                   "transcript": "x", "project": "ADM/Melaza"})
+    store_summary("20260920_100000", "TÍTULO: Junta 4\n\nDECIDIDO\n- y\nTEMAS: sensores LoRa")
+    s_ = load_session("20260920_100000")
+    assert s_["temas"] == ["sensores LoRa"] and "TEMAS" not in s_["summary"]
+    store_session({"id": "20260921_100000", "status": "done", "meeting": "OFICINA EAVG"})
+    store_summary("20260921_100000", "DECIDIDO\n- z")           # F4.1: sin TÍTULO, el de la ventana
+    assert load_session("20260921_100000")["name"] == "OFICINA EAVG"
+    api.delete_session("20260921_100000")
+    assert antecedentes(s_) == ["S001 (01/08)"], antecedentes(s_)
+    api._chat = lambda: fake_chat("# Minuta · Junta 4\nSesión: S004 · Fecha: 20/09/2026\n## Objetivo")
+    m_ = api.minuta("20260920_100000")["minuta"].splitlines()
+    assert m_[1:3] == ["Sesión: S004 · Fecha: 20/09/2026", "Antecedentes: S001 (01/08)"], m_
+    del api._chat
+
     api.delete_session("s9")
-    assert not os.path.exists(md_path), "borrar la sesión se lleva el .md"
+    assert not os.path.exists(mdp), "borrar la sesión se lleva la minuta publicada"
 
     # 6.5: la lista cachea por archivo y relee solo el que cambió
     api2 = Api()
@@ -3529,7 +6149,7 @@ def selftest():
             write_mono(chan_path(sid, ch), tono[:SR * 3])
         borrar[:] = [sid] if quitar else []
         do_transcription(sid)
-        assert not any(os.path.exists(chan_path(sid, ch)) for ch in ("mic", "loop"))
+        assert not any(os.path.exists(chan_path(sid, ch)) for ch in CANALES)
         if quitar:                                        # 1.3: ni sesión resucitada ni .wav huérfano
             assert not os.path.exists(spath(sid))
             assert not os.path.exists(os.path.join(NOTAS, f"{sid}.wav"))
@@ -3538,12 +6158,89 @@ def selftest():
         assert s_["status"] == "done" and "stage" not in s_, s_
         assert s_["name"] == "Junta de prueba" and s_["summary"] == "DECIDIDO\n- algo"
         assert "hola equipo" in s_["transcript"]
+        assert s_["asr"]["model"] == WHISPER and s_["segments"][0]["id"] == 0   # 3a
+        assert any("hola equipo" in g["text"] for g in s_["segments"])
         assert wav_frames(os.path.join(NOTAS, f"{sid}.wav")) == SR * 3
         api.delete_session(sid)
     do_transcription("noexiste")                          # 3.1: borrada antes de arrancar
     globals()["Groq"], globals()["_env_key"] = groq_real, env_real
 
+    # punto 0 (02/10): grabar sigue al dispositivo POR DEFECTO, sin dispositivo rellena ceros y
+    # el mute escribe ceros (el micro no se desalinea del loopback)
+    fsc = __import__("types").ModuleType("soundcard")
+
+    class Dev:
+        def __init__(s, id, tone):
+            s.id = s.name = id
+            s.tone = tone
+
+        def recorder(s, **kw):
+            return s
+
+        def __enter__(s):
+            return s
+
+        def __exit__(s, *a):
+            pass
+
+        def record(s, numframes):
+            fsc.blocks += 1
+            if fsc.blocks == fsc.boom:
+                fsc.down = time.time() + 0.5           # y medio segundo sin dispositivo
+                raise RuntimeError("AUDCLNT_E_DEVICE_INVALIDATED")
+            if fsc.blocks == fsc.mute:
+                rec.mute_evt.set()
+            if fsc.blocks == fsc.mute + 3:
+                rec.mute_evt.clear()
+            if fsc.blocks >= fsc.stop:
+                rec.stop_evt.set()
+            return np.full((numframes, 1), s.tone, "float32")
+
+    A, B = Dev("Altavoces", 0.1), Dev("Audífonos X (Bluetooth)", 0.3)
+
+    def spk():
+        fsc.calls += 1
+        if time.time() < fsc.down:
+            raise RuntimeError("no hay parlante")
+        return B if fsc.calls > fsc.switch else A
+    fsc.default_speaker, fsc.default_microphone = spk, lambda: A
+    fsc.get_microphone = lambda id, include_loopback=False: {A.id: A, B.id: B}[id]
+    sc_real = sys.modules.get("soundcard")
+    sys.modules["soundcard"] = fsc
+
+    def grabar(is_mic, stop, switch=99, boom=0, mute=0):
+        nonlocal rec
+        fsc.blocks = fsc.calls = fsc.down = 0
+        fsc.stop, fsc.switch, fsc.boom, fsc.mute = stop, switch, boom, mute
+        p = os.path.join(NOTAS, "_cap.wav")
+        rec = Recorder(p, p)
+        rec._cap(is_mic, p)
+        with wave.open(p, "rb") as f:
+            return np.frombuffer(f.readframes(f.getnframes()), "<i2")
+    rec = None
+    x = grabar(False, 64, switch=2)                    # A hasta el bloque 32, después B
+    assert len(x) == 64 * BLOCK
+    assert abs(x[:32 * BLOCK] - 3277).max() < 2 and abs(x[32 * BLOCK:] - 9830).max() < 2
+    assert [d[2] for d in rec.devices] == ["Altavoces", "Audífonos X (Bluetooth)"]
+    assert rec.switches() == "PC: Altavoces → Audífonos X (Bluetooth)"
+    logging.disable(logging.CRITICAL)                  # el log.exception es parte de la prueba
+    x = grabar(False, 10, boom=3)                      # se cae en el 3, vuelve al ~1 s
+    logging.disable(logging.NOTSET)
+    hueco = len(x) - 9 * BLOCK                         # 2 bloques antes + 7 después
+    assert 0.8 * SR < hueco < 1.5 * SR, hueco / SR
+    assert not x[2 * BLOCK:2 * BLOCK + hueco].any() and len(rec.errors) == 1
+    assert len(rec.devices) == 2 and rec.switches() == ""
+    assert not rec.lost, "se recuperó: no avisa «se perdió el dispositivo»"
+    x = grabar(True, 10, mute=4)                       # micro cortado en los bloques 4 a 6
+    assert len(x) == 10 * BLOCK, "con mute el micro tiene que medir lo mismo"
+    assert not x[3 * BLOCK:6 * BLOCK].any() and x[:3 * BLOCK].all() and x[6 * BLOCK:].all()
+    if sc_real:
+        sys.modules["soundcard"] = sc_real
+    else:
+        del sys.modules["soundcard"]
+
     w = Widget(); w.root.withdraw()                # oculto: sin parpadeo en pantalla
+    hide_from_capture(w.root)                      # punto 1: no lanza (ya lo llamó __init__)
     assert w._pal is LIGHT                         # el tema sale de settings.json (light arriba)
     w.label = "captura 1 ✓"                        # mensaje efímero de una captura
     w._loop(); assert w._shown[:10] == (False, "captura 1 ✓", "", False, None, False, 0, False,
@@ -3584,6 +6281,15 @@ def selftest():
 
     w.recording, w.rec, w.t0 = True, Recorder("m.wav", "l.wav"), time.time() - 5.5
     w._loop()
+    # cambió el dispositivo: se avisa; sin dispositivo más de 5 s, también
+    w.rec.devices += [(0, True, "Mic"), (0, False, "Altavoces")]
+    w._loop(); assert w.label == ""
+    w.rec.devices.append((0, False, "Audífonos X (Bluetooth)"))
+    w._loop(); assert w.label == "audio → Audífonos X", w.label
+    w._clear(w.label)
+    w.rec.lost[False] = time.time() - 6
+    assert w._no_signal() == "sin dispositivo de audio"
+    w.rec.lost.clear()
     w._mute()                                      # micro cortado: solo ese canal deja de escribir
     assert w.rec.mute_evt.is_set() and w.rec.mic_off and w._muted()
     w._loop(); assert w._shown[7] is True          # y el tachado se ve
@@ -3614,8 +6320,37 @@ def selftest():
     assert w._no_signal() == "micrófono sin señal"
     w.rec.mic_voice = 1
     assert w._no_signal() == ""
+    # 3b: el offset de un evento no cuenta las pausas, y captured_at lleva zona horaria
+    w.events, w.pause_t0, w.t0 = [], 0, time.time() - 100
+    w._pause(); w.pause_t0 -= 20; w.t0 -= 20       # 20 s en pausa
+    w._pause(); w._event("capture", file="x.png")
+    e = w.events[0]
+    assert e["id"] == "E001" and abs(e["offset"] - 100) < 1, e
+    assert datetime.datetime.fromisoformat(e["captured_at"]).tzinfo, e
+    w.events = []
     # tooltips: por coordenadas, así que sobreviven al repintado de cada tick
     assert w._tip_at(Widget.REC, 26) == "rec" and w._tip_at(Widget.GEAR, 27) == "gear"
+    assert w._tip_at(Widget.ASK, 27) == "ask" and "ask" in Widget.NEEDS_REC   # P7, 17/12
+    # 17/12: al pasar el mouse el halo crece en HOVER_STEPS cuadros; los apagados no se animan
+    w._set_hover("gear")
+    while w._hover_job:
+        w.root.after_cancel(w._hover_job); w._hover_step()
+    assert w._hov == "gear" and w._hover_k == Widget.HOVER_STEPS
+    assert len(w.c.find_withtag("gear")) == 2, "halo + ícono"
+    w._set_hover(None)
+    assert w._hov is None and w._hover_job is None and len(w.c.find_withtag("gear")) == 1
+    rec_ = w.recording; w.recording = False
+    w._set_hover("mic"); assert w._hov is None, "sin grabar, el micro no se anima"
+    w.recording = rec_
+    rec_, live_ = w.recording, w.live
+    w.recording = False
+    w._hit("ask", w._open_ask)
+    assert w.label == "dale grabar primero", w.label
+    w.recording, w.live = True, rec_ or object()      # grabando: abre «Preguntar sobre la reunión»
+    w._hit("ask", w._open_ask)
+    assert w.ask_win and w.ask_win.winfo_exists()
+    w.ask_win.destroy()
+    w.recording, w.live = rec_, live_
     assert w._tip_at(Widget.LVL + 2, 20) == "lvl" and w._tip_at(Widget.GRIP, 27) is None
     assert all(hasattr(Widget, k.upper()) for k in TIPS), "cada tooltip necesita su x"
     w._set_tip("gear"); w._show_tip()
@@ -3625,7 +6360,237 @@ def selftest():
     w.toggle = lambda: toggles.append(1)
     w._hot = True; w._loop()
     assert not w._hot and toggles == [1]
+    w._tray_ask = ("proj", "A/B"); w._loop()       # 7: proyecto activo desde la bandeja
+    assert active_project() == "A/B" and w._active == "A/B"
+    w._tray_ask = ("proj", ""); w._loop(); assert active_project() == ""
+    w._tray_ask = "rec"; w._loop()                 # punto 2: la bandeja llega a toggle()
+    assert w._tray_ask is None and toggles == [1, 1]
     del w.toggle
+    # F4.1: la reunión por el título de la ventana, y el «¿grabo?» apenas se abre
+    assert meeting_name("Zoom Meeting - l) OFICINA EAVG") == "OFICINA EAVG"
+    assert meeting_name("Zoom Meeting - Innovación 2026") == "Innovación 2026"
+    assert [generic_meeting(n) for n in ("", "fyh-wzom-fyr", "Unión a la reunión",
+                                         "OFICINA FAS", "S.Purepecha")] == [1, 1, 1, 0, 0]
+    assert meeting_name("Zoom Meeting") == "" and meeting_name("Reunión de Zoom") == ""
+    assert meeting_name("Meet - abc-defg-hij - Google Chrome") == "abc-defg-hij"
+    assert meeting_name("Sync semanal | Reunión | Microsoft Teams") == "Sync semanal"
+    assert meeting_name("Chat | Microsoft Teams") is None
+    assert meeting_name("3 líneas vs 30 - YouTube - Google Chrome") is None
+    assert isinstance(window_titles(), list)
+    real_now = globals()["meeting_now"]
+    globals()["meeting_now"] = lambda: (1, "OFICINA")
+    grabando = w.recording
+    w.recording = True; w._screen, w._ticks, w._meeting, w._asked, w.label = True, 9, None, 0, ""
+    w._screen_tick(); assert w.label == "", "grabando no pregunta"
+    # 5.1: de la antesala al nombre real, y un nombre real no vuelve a la antesala
+    for visto, queda in (("Unión a la reunión", "Unión a la reunión"), ("OFICINA", "OFICINA"),
+                         ("fyh-wzom-fyr", "OFICINA"), ("", "OFICINA")):
+        globals()["meeting_now"] = lambda v=visto: (1, v)
+        w.rec_meeting = "" if visto == "Unión a la reunión" else w.rec_meeting
+        w._ticks = 9; w._screen_tick(); assert w.rec_meeting == queda, (visto, w.rec_meeting)
+    # 5.0: la sonda de UIA, una vez por grabación, al minuto y solo en modo diagnóstico
+    real_probe, sondas = globals()["uia_probe"], []
+    globals()["uia_probe"] = lambda h: sondas.append(h)
+    t0_, w.t0, w._probed = w.t0, time.time() - 61, False
+    w._ticks = 9; w._screen_tick(); time.sleep(0.1); assert sondas == [], "sin debug no hay sonda"
+    apply_debug({"debug": True})
+    for _ in range(2):
+        w._ticks = 9; w._screen_tick()
+    time.sleep(0.1); assert sondas == [1], sondas
+    apply_debug({}); globals()["uia_probe"], w.t0 = real_probe, t0_
+    globals()["meeting_now"] = lambda: (1, "OFICINA")
+    w.recording, w._ticks, w._meeting = False, 9, None
+    w._screen_tick(); assert w.label == ASK_MSG and w._meeting == (1, "OFICINA")
+    w._clear(ASK_MSG); w._asked = 0; w._ticks = 9
+    w._screen_tick(); assert w.label == "", "la misma reunión no vuelve a preguntar"
+    w._ticks, w._meeting = 0, None                     # como en _loop: los dos ticks juntos
+    for _ in range(10):
+        w._screen_tick(); w._keep_visible()
+    assert w._meeting == (1, "OFICINA"), "en el loop, _screen_tick no llega a mirar"
+    w._clear(ASK_MSG)
+    w._screen, w.recording = False, grabando; globals()["meeting_now"] = real_now
+    # F4.4: los nombres de los mosaicos, sin la interfaz ni el ruido de una sola muestra
+    assert names_in(["Zoom", "Workplace", "Meeting", "Jonathan Renteria Quintos's scree",
+                     "Eric Vazqu", "Mute", "Share Screen", "M Recibidos - jom X Resultados",
+                     "JonathãtVRenteriáVQuintos", "Ana Ruiz (Host)", "YouTube Spotify",
+                     "INSTRUCCIONES VS DECLARACIONEs"]) == [
+        "Jonathan Renteria Quintos", "Eric Vazqu", "Ana Ruiz"]
+    w.rec_people.clear(); w.rec_meeting = "OFICINA"
+    w.rec_people.update(["Eric Vazqu", "Ana Ruiz"]); w.rec_people.update(["Eric Vazqu", "Ruido Raro"])
+    w.rec_people.update(["Eric Vazqu", "Ana Ruiz"]); w.rec_samples = 3
+    assert w._extra() == {"meeting": "OFICINA", "participants": ["Eric Vazqu", "Ana Ruiz"]}
+    w.rec_people.update(["Eric Vazquez", "Eric Vazquez"])    # el mismo, leído entero
+    assert w._extra()["participants"] == ["Ana Ruiz", "Eric Vazquez"]
+    w.rec_people.clear(); w.rec_meeting = ""; assert w._extra() == {}
+    w.rec_people.update(["Tablero Principal"] * 2 + ["Ana Ruiz"] * 9); w.rec_samples = 10
+    assert w._extra()["participants"] == ["Ana Ruiz"], "2 de 10 muestras es una pantalla compartida"
+    w.rec_people.clear()
+    # 5.3: el mosaico con el borde de «hablando» (verde de Zoom), y su nombre
+    from PIL import Image as _I, ImageDraw as _D, ImageFont as _F
+    pant = _I.new("RGB", (800, 450), (20, 20, 22)); dib = _D.Draw(pant)
+    dib.rectangle((700, 10, 720, 30), fill=SPEAKING_RGB[0])          # el escudo de seguridad
+    dib.rectangle((100, 60, 400, 230), outline=SPEAKING_RGB[0], width=3)
+    dib.rectangle((110, 190, 330, 222), fill=(40, 40, 44))
+    dib.text((114, 190), "% Sophia Martínez", fill="white", font=_F.truetype("segoeui.ttf", 22))
+    assert speaking_rect(np.asarray(pant)) == (100, 60, 301, 171), speaking_rect(np.asarray(pant))
+    assert tile_name(pant, (100, 60, 301, 171)) == "Sophia Martínez"
+    r2 = speaking_rect(np.asarray(pant)[::2, ::2])
+    assert r2 and all(abs(a * 2 - b) <= 2 for a, b in zip(r2, (100, 60, 301, 171))), r2
+    lleno = _I.new("RGB", (400, 300)); _D.Draw(lleno).rectangle((50, 50, 300, 200), fill=SPEAKING_RGB[0])
+    assert speaking_rect(np.asarray(lleno)) is None, "un bloque verde no es un mosaico"
+    assert speaking_rect(np.zeros((300, 400, 3), np.uint8)) is None
+    assert clean_tile_name(["Ox", "Felipe Antonio's screen", "Juan Alberto Ruiz"]) == "Juan Alberto Ruiz"
+    assert clean_tile_name(["%", ""]) == ""
+    # 5.4: «Los demás» toma el nombre del que hablaba; quien graba y lo poco solapado no
+    hab = [(0, "Ana Ruiz"), (10, ""), (20, "Eric Vazquez"), (30, "Juan Ruiz")]
+    out = name_speakers([(1, THEM_LABEL, "a", 8), (2, "Eric", "b", 3), (12, THEM_LABEL, "c", 15),
+                         (21, THEM_LABEL, "d", 25), (28, THEM_LABEL, "e", 40), (9, THEM_LABEL, "f", 19)],
+                        hab, "Eric")
+    assert [x[1] for x in out] == ["Ana Ruiz", "Eric", THEM_LABEL, THEM_LABEL, "Juan Ruiz",
+                                   THEM_LABEL], out
+    assert name_speakers([(1, THEM_LABEL, "a")], [], "Yo") == [(1, THEM_LABEL, "a")]
+    # 17/12: reunión de dos, sin borde (Zoom en vista de orador): «Los demás» es el otro
+    dos = name_speakers([(1, THEM_LABEL, "a", 3), (4, "Eric", "b", 6)], [], "Eric",
+                        ["Eric Vazquez", "Angel Maldonado"])
+    assert [x[1] for x in dos] == ["Angel Maldonado", "Eric"], dos
+    assert name_speakers([(1, THEM_LABEL, "a")], [], "Eric", ["Eric V", "Ana", "Luis"]) \
+        == [(1, THEM_LABEL, "a")], "con dos o más otros no se adivina"
+    w.rec_speakers = [(3.0, "Ana Ruiz"), (9.0, ""), (12.0, "Juan Alberto Ruiz")]
+    w.rec_people.update(["Juan Alberto", "Juan Alberto", "Pedro Paz", "Pedro Paz"]); w.rec_samples = 2
+    assert w._extra() == {"participants": ["Ana Ruiz", "Juan Alberto Ruiz", "Pedro Paz"],
+                          "speakers": [[3.0, "Ana Ruiz"], [9.0, ""], [12.0, "Juan Alberto Ruiz"]]}
+    w.rec_speakers = []; w.rec_people.clear(); w.rec_samples = 0
+    real_grab, real_mn, real_cov = (globals()[k] for k in ("grab_image", "meeting_now", "covered"))
+    tapada = [False]
+    globals()["grab_image"], globals()["meeting_now"] = (lambda h=None: pant), (lambda: (1, "z"))
+    globals()["covered"] = lambda h, r: tapada[0]
+    rec_, rid_, t0_ = w.recording, w.rec_id, w.t0
+    w.recording, w.rec_id, w.t0, w.pause_t0 = True, "spk", time.time() - 5, 0
+    hilo = threading.Thread(target=w._speakers, args=("spk",)); hilo.start()
+
+    def hasta(n):
+        for _ in range(150):
+            if len(w.rec_speakers) >= n:
+                return
+            time.sleep(0.1)
+    hasta(1)
+    globals()["meeting_now"] = lambda: None            # Zoom minimizado: no se arrastra a Sophia
+    hasta(2)
+    globals()["meeting_now"] = lambda: (1, "z"); hasta(3)
+    tapada[0] = True; hasta(4)                         # otra app encima con el mismo verde: nadie
+    w.recording = False; hilo.join(10)
+    assert [n for _, n in w.rec_speakers] == ["Sophia Martínez", "", "Sophia Martínez", ""] \
+        and w.rec_speakers[0][0] >= 5, w.rec_speakers
+    # H3a: con debug, sin borde un rato, queda la captura de la ventana (con print_window no hace
+    # falta que no esté tapada)
+    vacia = _I.new("RGB", (800, 450), (20, 20, 22)); vacia.info["pw"] = True
+    globals()["grab_image"] = lambda h=None: vacia
+    apply_debug({"debug": True})
+    w.recording = True
+    hilo = threading.Thread(target=w._speakers, args=("spk", 0)); hilo.start()
+    spk = os.path.join(NOTAS, "spk_spk01.png")
+    for _ in range(80):
+        if os.path.exists(spk):
+            break
+        time.sleep(0.1)
+    w.recording = False; hilo.join(10); apply_debug({})
+    assert os.path.exists(spk), "sin borde: la captura"
+    with _I.open(spk) as f_:
+        assert f_.size == (400, 225), f_.size
+    os.remove(spk)
+    globals()["grab_image"], globals()["meeting_now"], globals()["covered"] = \
+        real_grab, real_mn, real_cov
+    w.recording, w.rec_id, w.t0, w.rec_speakers = rec_, rid_, t0_, []
+    assert "PARTICIPANTES EN PANTALLA: Eric Vazqu, Ana Ruiz" in cuando(
+        {"id": "20260930_101500", "participants": ["Eric Vazqu", "Ana Ruiz"]})
+    # 5.5: preguntas en vivo. El .wav a medio escribir se lee, y cada pregunta sube solo lo nuevo
+    ruido = lambda s_: (np.random.default_rng(1).standard_normal(int(SR * s_)) * .3).astype("float32")
+    vivos = {k: _open_wav(chan_path("vivo", k)) for k in ("mic", "loop")}
+    for w_ in vivos.values():
+        w_.writeframes(_to_i16(ruido(5)))
+    assert len(wav_tail(chan_path("vivo", "mic"), 0)) == 5 * SR, "sin cerrar el .wav"
+    assert len(wav_tail(chan_path("vivo", "mic"), 2 * SR)) == 3 * SR
+    assert len(wav_tail(os.path.join(NOTAS, "no-esta.wav"), 0)) == 0
+
+    class _Whisper:
+        def __init__(s_):
+            s_.subido, s_.audio = [], s_
+            s_.transcriptions = s_
+        def create(s_, file, **kw):
+            dur = (len(file[1]) - 44) / 2 / SR
+            s_.subido.append(dur)
+            return {"segments": [{"start": 0, "end": dur, "text": f"frase {len(s_.subido)}"}]}
+    wh, lv = _Whisper(), LiveTranscript("vivo", "Eric")
+    lv.update(wh)
+    assert [round(x) for x in wh.subido] == [5, 5], wh.subido
+    for w_ in vivos.values():
+        w_.writeframes(_to_i16(ruido(3)))
+    lv.update(wh); lv.update(wh)                  # la tercera no tiene nada nuevo
+    assert [round(x) for x in wh.subido] == [5, 5, 3, 3], wh.subido
+    assert lv.segs[-1][0] == 5.0 and lv.segs[-1][1] == THEM_LABEL, lv.segs[-1]
+    assert "Eric: frase 3" in lv.text() and "Los demás: frase 4" in lv.text(), lv.text()
+    for w_ in vivos.values():
+        w_.close()
+    real_live = globals()["LIVE_SECS"]            # la primera pregunta: solo los últimos minutos
+    globals()["LIVE_SECS"] = 2
+    real_tail, leidos = globals()["wav_tail"], []
+    globals()["wav_tail"] = lambda p, s: leidos.append(s) or real_tail(p, s)
+    wh2, lv2 = _Whisper(), LiveTranscript("vivo", "Eric")
+    lv2.update(wh2)
+    globals()["wav_tail"] = real_tail
+    assert leidos == [6 * SR, 6 * SR], ("la primera pregunta lee solo la cola", leidos)
+    assert [round(x) for x in wh2.subido] == [2, 2] and lv2.segs[0][0] == 6.0, (wh2.subido, lv2.segs)
+    globals()["LIVE_SECS"] = real_live
+    real_ask, real_groq, vistos = globals()["ask_text"], globals()["Groq"], []
+    globals()["ask_text"] = lambda c, t, q: vistos.append((c, t, q)) or "ok"
+    globals()["Groq"] = lambda **kw: wh
+    assert live_question(lv, "", "¿qué dijo?", {"key": "k", "gemini_key": "g"}) == "ok"
+    c_, t_, q_ = vistos[0]
+    assert "Eric: frase 3" in t_ and "ACTAS ANTERIORES" not in t_ and getattr(c_, "relevo", 1) is None
+    globals()["ask_text"], globals()["Groq"] = real_ask, real_groq
+    for k in ("mic", "loop"):
+        os.remove(chan_path("vivo", k))
+    w.recording, w.live = False, None
+    w._open_ask(); assert w.label == "Pregunta en vivo: solo grabando"
+    w._clear("Pregunta en vivo: solo grabando")
+    w.recording, w.live = True, lv
+    w._open_ask(); assert w.ask_out.get("1.0", "end").startswith("Escribí la pregunta")
+    w._show_reply("¿qué dijo?\n\nok"); assert w.ask_out.get("1.0", "end").strip().endswith("ok")
+    w.ask_win.destroy(); w.ask_win = w.ask_box = w.ask_out = None
+    w.recording, w.live = grabando, None
+    p_ = os.path.join(NOTAS, "ventana.png")           # captura de una sola ventana
+    grab_png(p_, ctypes.windll.user32.GetDesktopWindow())
+    from PIL import Image as _I
+    assert _I.open(p_).size[0] > 100; os.remove(p_)
+    barra = ctypes.windll.user32.FindWindowW("Shell_TrayWnd", None)   # la sonda, de verdad
+    if barra:
+        sal = uia_probe(barra, muestras=2, tope=10)
+        assert sal[:1] and sal[0].startswith("===") and any("muestra 2" in x for x in sal), sal[:5]
+        # H4: las llamadas de Win32 de verdad, sobre la barra de tareas. Si está tapada o no
+        # depende de lo que haya en pantalla (un aviso encima): solo que respondan
+        im_ = print_window(barra)
+        assert im_ is None or (im_.info["pw"] and im_.width > 0)
+        assert covered(barra, (5, 5, 0, 0)) in (True, False)
+    # 9b: «¿grabo?» con contadores falsos (bloques con voz del monitor)
+    assert not meeting_hint(0, 30), "voz solo en la PC (un video) no avisa"
+    assert meeting_hint(20, 0) and not meeting_hint(19, 0)
+    assert meeting_hint(8, 8) and not meeting_hint(1, 25)
+    blk = SR / BLOCK                               # bloques por segundo
+    w.mon, w._asked = ns(mic_voice=0, loop_voice=0), 0
+    w._hist.clear(); w._ask_tick(); assert w.label == ""
+    w.mon.mic_voice = int(20 * blk) + 1
+    w._ask_tick(); assert w.label == ASK_MSG, "20 s hablando sin grabar"
+    w._clear(ASK_MSG); w.mon.mic_voice += int(25 * blk)
+    w._ask_tick(); assert w.label == "", "no repite antes de ASK_AGAIN"
+    w._asked -= ASK_AGAIN + 1
+    w._ask_tick(); assert w.label == ASK_MSG, "pasado ASK_AGAIN, sí"
+    w._clear(ASK_MSG); w.mon = None
+    w.root.deiconify(); w.root.update()
+    w._tray_ask = "vis"; w._loop(); w.root.update()
+    assert not w.root.winfo_viewable(), "vis oculta"
+    w._tray_ask = "vis"; w._loop(); w.root.update()
+    assert w.root.winfo_viewable(), "y vuelve a mostrar"
+    w.root.withdraw()
     w.recording, w.rec, w.jobs = False, None, 0
     assert w._take_notes() == ""                   # sin bloc abierto, no hay notas
     w._open_notes(); w.notes_win.withdraw()        # el bloc alimenta la sesión y queda vacío
@@ -3640,6 +6605,9 @@ def selftest():
     w.idle = "warn"; w._fold(); assert w._open == 1 and not w._anim, "ocupado no se pliega"
     w.idle = ""; w._fold(); assert w._anim, "limpio sí"
     w._animate(0, instant=True); assert w._open == 0
+    w.jobs = 1; w._animate(1, instant=True); w._fold()
+    assert w._anim, "transcribiendo también se pliega"
+    w.jobs = 0; w._animate(0, instant=True)
     w._animate(1, instant=True); w._pinned = True
     w._fold(); assert w._open == 1 and not w._anim, "fijado nunca"
     w._pinned = False
@@ -3649,7 +6617,7 @@ def selftest():
         w.edge = e; w._place(); w._animate(1, instant=True)
         cw, ch = w._size()
         assert (cw < ch) == (e in ("left", "right")), e
-        for tag in ("rec", "mic", "shot", "pause", "note", "gear", "expand", "quit", "drag"):
+        for tag in ("rec", "mic", "shot", "pause", "ask", "note", "gear", "expand", "quit", "drag"):
             x1, y1, x2, y2 = w.c.bbox(tag)
             assert -1 <= x1 and x2 <= cw + 1 and -1 <= y1 and y2 <= ch + 1, (e, tag, w.c.bbox(tag))
         for tag in ("rec", "gear", "lvl"):
@@ -3658,6 +6626,8 @@ def selftest():
     w.edge = "top"; w._place()
     # «Cerrar TakeMyNotes» manda WM_CLOSE: tiene que pasar por _quit, no destruir a lo bruto
     assert w.root.protocol("WM_DELETE_WINDOW"), "sin protocolo, WM_CLOSE cerraría grabando"
+    if w.tray:
+        w.tray.stop()
     w.root.destroy()
     logging.disable(logging.NOTSET)
     print("selftest ok")
@@ -3674,12 +6644,17 @@ if __name__ == "__main__":
         launch_window("settings")
     else:
         win = "--window" in sys.argv
+        try:
+            migrate_app_dir()       # antes del log: el log nuevo ya se abre en notas/.app
+        except Exception:
+            pass                    # sin log todavía; la próxima vez lo vuelve a intentar
         setup_log("window" if win else "widget")
         log.info("inicio")
         try:
             if win:
                 window_main()
             elif take_lock(WIDGET_MUTEX):   # el handle vive lo que vive el proceso: lo suelta el SO
+                threading.Thread(target=portable_first_run, daemon=True).start()
                 Widget().run()
             else:
                 log.info("ya hay un widget abierto")   # abrir la app dos veces no da dos pills

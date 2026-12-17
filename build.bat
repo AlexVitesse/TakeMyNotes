@@ -5,8 +5,9 @@ if not exist .venv\Scripts\python.exe (
   python -m venv .venv || goto :err
 )
 .venv\Scripts\python -m pip install -r requirements.txt pyinstaller==6.21.0 || goto :err
-.venv\Scripts\python -m PyInstaller --onefile --noconsole --name TakeMyNotes ^
-  --add-data "ui;ui" --collect-all webview takemynotes.py || goto :err
+REM pystray._win32 a mano: congelado, PyInstaller no lo detecta y el icono de la bandeja no sale
+.venv\Scripts\python -m PyInstaller --onefile --noconsole --name TakeMyNotes --icon ui\icon.ico ^
+  --add-data "ui;ui" --collect-all webview --hidden-import pystray._win32 takemynotes.py || goto :err
 echo.
 echo Listo: dist\TakeMyNotes.exe
 echo (La API key se pone dentro de la app, en Configuracion.)

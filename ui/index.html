@@ -3,11 +3,11 @@
 <body>
 <div class="app">
   <div class="topbar">
-    <button id="gear" class="iconbtn" title="Configuración" aria-label="Configuración">⚙</button>
+    <button id="gear" class="iconbtn" title="Configuración" aria-label="Configuración" data-icon="gear"></button>
     <button id="pill" class="iconbtn" title="Mostrar el widget de grabación"
-            aria-label="Mostrar el widget de grabación">🎙</button>
+            aria-label="Mostrar el widget de grabación" data-icon="mic"></button>
     <button id="pendb" class="iconbtn" title="Acciones pendientes de todas las sesiones"
-            aria-label="Acciones pendientes">☑</button>
+            aria-label="Acciones pendientes" data-icon="check"></button>
     <span class="title">TakeMyNotes</span>
     <span class="spacer"></span>
     <span id="status" class="status"></span>
@@ -17,8 +17,8 @@
       <div class="search">
         <input id="q" placeholder="Buscar en las sesiones…" aria-label="Buscar en las sesiones">
         <button id="qx" class="qx" title="Limpiar la búsqueda" aria-label="Limpiar la búsqueda"
-                style="display:none">✕</button>
-        <button id="favf" class="favf" title="Ver solo favoritos" aria-label="Ver solo favoritos">★</button>
+                style="display:none" data-icon="x"></button>
+        <button id="favf" class="favf" title="Ver solo favoritos" aria-label="Ver solo favoritos" data-icon="star"></button>
       </div>
       <div id="list"></div>
     </div>
@@ -27,7 +27,7 @@
 </div>
 
 <div id="menu" class="menu">
-  <button class="favitem" onclick="menuAct('fav')">★ Marcar favorito</button>
+  <button class="favitem" onclick="menuAct('fav')" data-icon="star"> Marcar favorito</button>
   <button onclick="menuAct('rename')">Renombrar</button>
   <button onclick="menuAct('del')" class="danger">Eliminar</button>
 </div>
@@ -47,42 +47,39 @@
   </div>
 </div></div>
 
-<div id="mask" class="mask"><div class="modal">
-  <h3>Configuración</h3>
-  <h4 class="sect">General</h4>
-  <div class="row toggle">
+<div id="mask" class="mask settings-page" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+  <div class="settings-shell">
+    <header class="settings-header"><h1 id="settings-title">Configuración</h1></header>
+    <nav class="settings-nav" aria-label="Secciones de configuración"><button id="nav-recording" type="button" data-icon="mic" onclick="settingsSection('recording')" aria-controls="settings-recording">Grabación</button>
+<button id="nav-appearance" type="button" data-icon="sun" onclick="settingsSection('appearance')" aria-controls="settings-appearance">Apariencia</button>
+<button id="nav-ai" type="button" data-icon="sparkles" onclick="settingsSection('ai')" aria-controls="settings-ai">Inteligencia artificial</button>
+<button id="nav-system" type="button" data-icon="gear" onclick="settingsSection('system')" aria-controls="settings-system">Sistema</button>
+</nav>
+    <div class="settings-content"><section id="settings-recording" class="settings-section" aria-labelledby="heading-recording"><h2 id="heading-recording">Grabación</h2>
+<div class="row toggle">
     <div><label>Guardar audio</label><div class="hint">Queda el .wav de cada sesión para poder
       auditarla (~110 MB por hora). Se escucha y se borra desde la pestaña Info.</div></div>
     <div id="sw" class="sw" role="switch" tabindex="0" aria-label="Guardar audio"></div>
   </div>
-  <div class="row toggle">
+<div class="row toggle">
     <div><label>Identificar hablantes</label><div class="hint">Etiqueta "Yo" vs "Los demás" (2 llamadas a Groq).</div></div>
     <div id="sw2" class="sw" role="switch" tabindex="0" aria-label="Identificar hablantes"></div>
   </div>
-  <div class="row toggle">
-    <div><label>Tema</label><div class="hint">Auto sigue el tema de Windows.</div></div>
-    <div id="themes" class="seg tight">
-      <button data-t="auto" onclick="setTheme('auto')">Auto</button>
-      <button data-t="light" onclick="setTheme('light')">Claro</button>
-      <button data-t="dark" onclick="setTheme('dark')">Oscuro</button>
-    </div>
+<div class="row toggle">
+    <div><label>Avisarme si detecto una reunión sin grabar</label><div class="hint">Escucha el nivel de audio mientras no grabas (Windows muestra el micrófono en uso). No graba ni sube nada.</div></div>
+    <div id="sw4" class="sw" role="switch" tabindex="0" aria-label="Avisarme si detecto una reunión sin grabar"></div>
   </div>
-  <div class="row toggle">
-    <div><label>Posición del widget</label><div class="hint">Borde de la pantalla donde queda el notch.</div></div>
-    <div id="edges" class="seg tight">
-      <button data-e="top" onclick="setEdge('top')">Arriba</button>
-      <button data-e="bottom" onclick="setEdge('bottom')">Abajo</button>
-      <button data-e="left" onclick="setEdge('left')">Izq.</button>
-      <button data-e="right" onclick="setEdge('right')">Der.</button>
-    </div>
+<div class="row toggle">
+    <div><label>Leer la pantalla de la reunión</label><div class="hint">Solo mientras grabas: detecta Zoom, Meet o Teams, lee el texto de las capturas y los nombres de los participantes en pantalla. Guarda texto, nunca imágenes extra.</div></div>
+    <div id="sw5" class="sw" role="switch" tabindex="0" aria-label="Leer la pantalla de la reunión"></div>
   </div>
-  <div class="row">
+<div class="row">
     <label>Tu nombre</label>
     <input id="me" type="text" placeholder="Eric" maxlength="24">
     <div class="hint">Etiqueta tus turnos con tu nombre en vez de «Yo», y marca cuando los demás
       te mencionan. Se aplica a las sesiones nuevas.</div>
   </div>
-  <div class="row">
+<div class="row">
     <label>Audio</label>
     <div class="arow">
       <button class="pill ghost sm" id="abtn" onclick="testAudio()">Probar micro y audio de la PC</button>
@@ -91,15 +88,33 @@
     </div>
     <div class="hint" id="amsg">5 segundos: habla y pon algo a sonar. Mejor saberlo antes que al
       terminar una reunión.</div>
+  </div></section>
+<section id="settings-appearance" class="settings-section" aria-labelledby="heading-appearance" hidden><h2 id="heading-appearance">Apariencia</h2>
+<div class="row toggle">
+    <div><label>Tema</label><div class="hint">Auto sigue el tema de Windows.</div></div>
+    <div id="themes" class="seg tight">
+      <button data-t="auto" onclick="setTheme('auto')">Auto</button>
+      <button data-t="light" onclick="setTheme('light')">Claro</button>
+      <button data-t="dark" onclick="setTheme('dark')">Oscuro</button>
+    </div>
   </div>
-  <h4 class="sect">Inteligencia artificial</h4>
-  <div class="row">
+<div class="row toggle">
+    <div><label>Posición del widget</label><div class="hint">Borde de la pantalla donde queda el notch.</div></div>
+    <div id="edges" class="seg tight">
+      <button data-e="top" onclick="setEdge('top')">Arriba</button>
+      <button data-e="bottom" onclick="setEdge('bottom')">Abajo</button>
+      <button data-e="left" onclick="setEdge('left')">Izq.</button>
+      <button data-e="right" onclick="setEdge('right')">Der.</button>
+    </div>
+  </div></section>
+<section id="settings-ai" class="settings-section" aria-labelledby="heading-ai" hidden><h2 id="heading-ai">Inteligencia artificial</h2>
+<div class="row">
     <label>API key de Groq</label>
     <input id="key" type="password" placeholder="gsk_…">
     <div class="hint">Transcribe y, si no pones la de abajo, también resume.
       Se guarda cifrada (DPAPI) en settings.json.</div>
   </div>
-  <div class="row">
+<div class="row">
     <label>API key de Gemini <span class="opt">opcional, para el resumen</span></label>
     <input id="gkey" type="password" placeholder="AIza…">
     <div class="hint">Resume la reunión entera de una pasada. Ojo: en el plan gratuito, Google
@@ -117,27 +132,75 @@
         Se guarda cifrada igual que la de Groq. Vaciar el campo no la borra: usa Quitar.</div>
     </details>
   </div>
-  <div class="row">
+<div class="row">
     <label>Modelo para los resúmenes <span class="opt">opcional</span></label>
     <input id="cmodel" type="text" maxlength="64" placeholder="">
-    <div class="hint">Vacío usa el del proveedor activo. El plan gratuito de Gemini da unos
-      20 resúmenes al día <b>por modelo</b>: si se agota uno, cambiá el nombre acá y seguís
-      (gemini-3.7-flash, gemini-3.5-flash, gemini-2.5-flash…). También sirve cuando retiran un
-      modelo, sin tocar código. Probar valida que exista.</div>
+    <div class="hint">Vacío usa el del proveedor activo. Un modelo de Groq (openai/gpt-oss-120b)
+      hace que resuma Groq aunque haya key de Gemini, que queda de respaldo. Con Gemini, si el
+      modelo se agota o está saturado se pasa solo al siguiente (gemini-3.1-flash-lite,
+      gemini-3.5-flash-lite, gemini-4-hydrogen, gemini-3.8-flash) y Groq queda al final. También
+      sirve cuando retiran un modelo, sin tocar código. Probar valida que exista.</div>
+  </div></section>
+<section id="settings-system" class="settings-section" aria-labelledby="heading-system" hidden><h2 id="heading-system">Sistema</h2>
+<div class="row toggle">
+    <div><label>Iniciar con Windows</label><div class="hint">Abre el widget al encender la PC.</div></div>
+    <div id="sw3" class="sw" role="switch" tabindex="0" aria-label="Iniciar con Windows"></div>
   </div>
-  <div class="mrow">
+<div class="row">
+    <label>Carpeta notas/</label>
+    <div class="arow"><button class="pill ghost sm" id="pbtn" onclick="publishAll()">Publicar todas las sesiones</button></div>
+    <div class="hint" id="pmsg">Las sesiones de antes van a notas/_Bandeja, con su transcripción, capturas y minuta. De ahí se clasifican.</div>
+  </div>
+<div class="row toggle">
+    <div><label>Modo diagnóstico</label><div class="hint">El log anota cada paso y cuánto tardó (grabar, capturas, Whisper, el modelo, publicar, OCR). Para investigar algo lento o raro; después apágalo. <a href="#" onclick="pywebview.api.open_logs();return false">Abrir logs</a></div></div>
+    <div id="sw6" class="sw" role="switch" tabindex="0" aria-label="Modo diagnóstico"></div>
+  </div></section>
+</div>
+      <div class="mrow">
     <span id="smsg" class="msg"></span>
     <button class="pill ghost sm" id="delg" onclick="dropGemini()">Quitar Gemini</button>
     <button class="pill ghost" onclick="cancelSettings()">Cancelar</button>
     <button class="pill ghost" onclick="testKey()">Probar</button>
     <button class="pill" onclick="saveSettings()">Guardar</button>
   </div>
-</div></div>
+
+  </div>
+</div>
 
 <script>
 const $=s=>document.querySelector(s);
+const ICON={
+  "gear": "<path d=\"m9 3-.5 2-2 1-2-.5-2 3.5 1.5 1.5v3L2.5 15l2 3.5 2-.5 2 1 .5 2h4l.5-2 2-1 2 .5 2-3.5-1.5-1.5v-3L20 9l-2-3.5-2 .5-2-1-.5-2Z\"/><circle cx=\"11.5\" cy=\"12\" r=\"3\"/>",
+  "mic": "<rect x=\"9\" y=\"2\" width=\"6\" height=\"12\" rx=\"3\"/><path d=\"M5 10v2a7 7 0 0 0 14 0v-2M12 19v3m-4 0h8\"/>",
+  "check": "<rect x=\"3\" y=\"3\" width=\"18\" height=\"18\" rx=\"3\"/><path d=\"m7 12 3 3 7-7\"/>",
+  "x": "<path d=\"m6 6 12 12M6 18 18 6\"/>",
+  "star": "<path d=\"m12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2-5.6-3-5.6 3 1.1-6.2L3 9.6l6.2-.9Z\"/>",
+  "starFilled": "<path fill=\"currentColor\" d=\"m12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2-5.6-3-5.6 3 1.1-6.2L3 9.6l6.2-.9Z\"/>",
+  "more": "<circle cx=\"5\" cy=\"12\" r=\"1\"/><circle cx=\"12\" cy=\"12\" r=\"1\"/><circle cx=\"19\" cy=\"12\" r=\"1\"/>",
+  "right": "<path d=\"m9 6 6 6-6 6\"/>",
+  "down": "<path d=\"m6 9 6 6 6-6\"/>",
+  "copy": "<rect x=\"8\" y=\"8\" width=\"13\" height=\"13\" rx=\"2\"/><path d=\"M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3\"/>",
+  "refresh": "<path d=\"M20 7v5h-5M4 17v-5h5M6 6a8 8 0 0 1 14 6M4 12a8 8 0 0 0 14 6\"/>",
+  "bug": "<path d=\"M8 8h8v8a4 4 0 0 1-8 0ZM9 8V6a3 3 0 0 1 6 0v2M3 9l5 2m8 0 5-2M3 15h5m8 0h5M5 21l4-3m6 0 4 3M12 9v11\"/>",
+  "folder": "<path d=\"M3 7V5a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7h18\"/>",
+  "play": "<path d=\"m8 4 12 8-12 8Z\"/>",
+  "note": "<path d=\"M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7M16 3l5 5M10 14l1-5 7-7 5 5-7 7Z\"/>",
+  "sun": "<circle cx=\"12\" cy=\"12\" r=\"4\"/><path d=\"M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5\"/>",
+  "sparkles": "<path d=\"m12 3 2.5 6.5L21 12l-6.5 2.5L12 21l-2.5-6.5L3 12l6.5-2.5ZM20 2v4m-2-2h4\"/>"
+};
+function ico(name){return '<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">'+ICON[name]+'</svg>';}
+document.querySelectorAll('[data-icon]').forEach(e=>{e.innerHTML=ico(e.dataset.icon)+e.innerHTML;});
+const SETTINGS=['recording','appearance','ai','system'];
+function settingsSection(name){
+  for(const k of SETTINGS){
+    $('#settings-'+k).hidden=k!==name;
+    $('#nav-'+k).setAttribute('aria-current',k===name?'page':'false');
+  }
+  $('.settings-content').scrollTop=0;
+}
+
 let sessions=[], cur=null, tab='summary', keepAudio=false, labelSp=true, query='';
-let theme='auto', edge='top', saved={}, related=null, favOnly=false, myName='', asking=false, pendView=false;
+let theme='auto', edge='top', startup=false, askRec=true, screenRead=false, debugOn=false, saved={}, related=null, favOnly=false, myName='', asking=false, pendView=false;
 // Orden de las pestañas: también el de Ctrl+1…7
 const TABS=[['summary','Resumen'],['minuta','Minuta'],['transcript','Transcripción'],
   ['media','Media'],['notes','Notas'],['chat','Chat'],['info','Info']];
@@ -269,6 +332,8 @@ function md(t,done){
     .replace(/`([^`\n]+)`/g,'<code>$1</code>')
     // numeradas aparte y con su número (value): en la minuta, "acuerdo 3" tiene que seguir
     // siendo el 3 aunque una línea de "Discusión:" parta la lista en dos
+    // la minuta trae sus pendientes como casillas de Obsidian: - [ ] / - [x]
+    .replace(/^(\s*[-*•]\s+)\[([ xX])\]\s*/gm,(m,p,x)=>p+(x===' '?'☐ ':'☑ '))
     .replace(/^\s*(\d+)\.\s+(.*)$/gm,'<li value="$1">$2</li>')
     .replace(/^\s*[-*•]\s+(.*)$/gm,'<li>$1</li>')
     .replace(/(?:<li>.*<\/li>\n?)+/g,m=>'<ul>'+m.replace(/\n/g,'')+'</ul>')
@@ -287,12 +352,18 @@ function md(t,done){
   return h;
 }
 
+async function doAction(a){
+  if(a==='settings')return openSettings();
+  if(!a.startsWith('classify:'))return;
+  await select(a.slice(9));tab='info';renderDetail();$('#pco').focus();
+}
 async function boot(){
   const st=await pywebview.api.get_settings();
   keepAudio=st.keep_audio;labelSp=st.label_speakers;theme=st.theme||'auto';myName=st.name||'';
   setDark(st.dark);                     // ya resuelto por Python: sin viaje extra ni parpadeo
   await loadList();
-  if(!st.key_set||await pywebview.api.take_action()==='settings')openSettings();
+  const a=await pywebview.api.take_action();
+  if(!st.key_set)openSettings();else doAction(a);
   setInterval(poll,2500);
 }
 async function loadList(sel){
@@ -319,7 +390,8 @@ async function refreshList(){
 // ¿Estás escribiendo en el detalle? Entonces el poll no lo repinta: renderDetail() reemplaza el
 // DOM, y con él se iban el foco y el cursor de las notas, del chat o del título.
 function typing(){const a=document.activeElement;
-  return !!a&&(a.id==='ta'||a.id==='cq'||!!(a.classList&&a.classList.contains('nm')));}
+  return !!a&&(['ta','cq','pco','ppr','ptags'].includes(a.id)
+               ||!!(a.classList&&a.classList.contains('nm')));}
 function freshCur(s){                   // datos nuevos del disco para el detalle abierto
   if(typing()){if(document.activeElement.id==='ta')s.notes=cur.notes;cur=s;return;}
   cur=s;renderDetail();}
@@ -333,7 +405,7 @@ async function poll(){
 }
 async function pollOnce(){
   // el ⚙ del widget cada 10 s y no cada 2,5: sin nada pendiente el poll no cruza el puente
-  if(tick++%4===0&&await pywebview.api.take_action()==='settings')openSettings();
+  if(tick++%4===0)doAction(await pywebview.api.take_action());
   // ¿cambió el contenido de notas/? Un stat contra el mtime de la carpeta. Sin esto, la sesión
   // que el widget acababa de grabar NO aparecía en la lista hasta reabrir la ventana o buscar:
   // el poll solo refrescaba las que ya estaban en pantalla.
@@ -360,23 +432,48 @@ async function pollOnce(){
 // vistazo, desde la lista, que esa está en proceso y no es que salió vacía.
 const itemHtml=s=>`
     <div class="sitem ${cur&&cur.id===s.id?'sel':''} ${s.status==='pending'||s.stage?'busy':''}"
-         onclick="select('${s.id}')">
-      <button class="kebab" title="Opciones" aria-label="Opciones" onclick="menu(event,'${s.id}')">⋯</button>
-      <div class="nm">${s.fav?'<span class="star">★</span> ':''}${esc(s.name||'Sesión')}</div>
+         onclick="select('${s.id}'${s.at!=null?','+s.at:''})">
+      <button class="kebab" title="Opciones" aria-label="Opciones" onclick="menu(event,'${s.id}')">${ico('more')}</button>
+      <div class="nm">${s.fav?'<span class="star">'+ico('starFilled')+'</span> ':''}${esc(s.name||'Sesión')}</div>
       <div class="meta ${s.status==='pending'?'pend':''}">${s.nosum&&!s.stage
-        ?'<span class="nosum" title="Sin acta: falló el resumen"></span>':''}${metaText(s)}</div>
+        ?'<span class="nosum" title="Sin acta: falló el resumen"></span>':''}${metaText(s)}${
+        query&&s.project?' · '+esc(s.project):''}</div>
       ${s.status==='pending'||s.stage?skel
-        :s.snip?`<div class="snip">${highlight(s.snip)}</div>`:''}
+        :s.snip?`<div class="snip">${s.at!=null?`<span class="at">min ${mmss(s.at)}</span> `:''}${
+          highlight(s.snip)}</div>`:''}
     </div>`;
 const visible=()=>sessions.filter(s=>!favOnly||s.fav);
 const findMeta=id=>sessions.find(s=>s.id===id)||(related&&related.hits.find(s=>s.id===id));
+// Empresas plegadas por defecto (17/12): con varias abiertas había que bajar mucho para encontrar
+// algo, y desplegando se busca más fácil. Se recuerdan las ABIERTAS entre aperturas; la Bandeja
+// (sin proyecto) va siempre abierta. localStorage puede no estar (o tirar): da igual.
+let opened=new Set();
+try{opened=new Set(JSON.parse(localStorage.getItem('opened')||'[]'));}catch(e){}
+function fold(co){
+  opened.has(co)?opened.delete(co):opened.add(co);
+  try{localStorage.setItem('opened',JSON.stringify([...opened]));}catch(e){}
+  renderList();
+}
 function renderList(){
-  const V=visible();let h='',g=null;
-  // Buscando, el orden es por relevancia y los grupos por fecha lo romperían: va el contador
-  if(query)h+=`<div class="rel">${V.length} ${V.length===1?'sesión':'sesiones'}</div>`;
-  for(const s of V){
-    if(!query){const k=groupOf(s.date);if(k!==g){g=k;h+=`<div class="rel">${esc(k)}</div>`;}}
-    h+=itemHtml(s);}
+  const V=visible();let h='';
+  // Buscando, el orden es por relevancia y agrupar lo rompería: lista plana con el contador
+  if(query){h+=`<div class="rel">${V.length} ${V.length===1?'sesión':'sesiones'}</div>`
+    +V.map(itemHtml).join('');}
+  else{
+    // Empresas arriba, plegables, con sus Proyectos; la Bandeja (por fecha) al final: con
+    // decenas de sesiones sin clasificar, arriba empujaba los proyectos hasta el fondo
+    const inbox=V.filter(s=>!s.project),co={};
+    for(const s of V)if(s.project){const[c,p='']=s.project.split('/');((co[c]??={})[p]??=[]).push(s);}
+    for(const c of Object.keys(co).sort()){
+      const ps=co[c],n=Object.values(ps).reduce((a,x)=>a+x.length,0),f=!opened.has(c);
+      h+=`<div class="grp co" onclick='fold(${jsarg(c)})'>${ico(f?'right':'down')} ${esc(c)} <span class="n">${n}</span></div>`;
+      if(!f)for(const p of Object.keys(ps).sort())
+        h+=(p?`<div class="rel">${esc(p)}</div>`:'')+ps[p].map(itemHtml).join('');}
+    if(inbox.length||!Object.keys(co).length){
+      h+=`<div class="grp">Bandeja <span class="n">${inbox.length}</span></div>`;let g=null;
+      for(const s of inbox){const k=groupOf(s.date);if(k!==g){g=k;h+=`<div class="rel">${esc(k)}</div>`;}
+        h+=itemHtml(s);}}
+  }
   if(favOnly&&!V.length)h+='<div class="rel">Sin favoritos todavía</div>';
   if(related&&related.hits.length)      // sugerencias del buscador, siempre marcadas como tales
     h+=`<div class="rel">Relacionados con: ${esc(related.terms.join(', '))}</div>`
@@ -397,7 +494,7 @@ function menu(ev,id){
   ev.stopPropagation();
   const m=$('#menu'),r=ev.currentTarget.getBoundingClientRect(),s=findMeta(id)||cur;
   m.dataset.id=id;m.classList.add('show');
-  m.querySelector('.favitem').textContent=s&&s.fav?'☆ Quitar favorito':'★ Marcar favorito';
+  m.querySelector('.favitem').innerHTML=ico(s&&s.fav?'starFilled':'star')+(s&&s.fav?' Quitar favorito':' Marcar favorito');
   m.style.left=Math.min(r.right-8,window.innerWidth-m.offsetWidth-8)+'px';
   m.style.top=Math.min(r.bottom+4,window.innerHeight-m.offsetHeight-8)+'px';
 }
@@ -414,20 +511,24 @@ async function menuAct(a){
 }
 function renderEmpty(){
   cur=null;
-  $('#detail').innerHTML=`<div class="empty"><div style="font-size:44px">🎙️</div>
+  $('#detail').innerHTML=`<div class="empty"><div style="font-size:44px">${ico('mic')}</div>
     <div class="big">Sin sesiones todavía</div>
     <div>Usa el widget flotante para grabar tu primera reunión.</div>
-    <div class="actions"><button class="pill" onclick="showWidget()">🎙 Mostrar el widget</button></div>
+    <div class="actions"><button class="pill" onclick="showWidget()">${ico('mic')} Mostrar el widget</button></div>
     </div>`;
 }
-async function select(id){
+async function select(id,at){
   pendView=false;
   $('#detail').innerHTML=skeleton;              // no congelar la vista mientras carga
   cur=await pywebview.api.get_session(id);
   if(query&&cur.transcript)tab='transcript';    // desde el buscador: al fragmento, no al resumen
   renderList();renderDetail();
   document.querySelector('.sitem.sel')?.scrollIntoView?.({block:'nearest'});
-  if(query)document.querySelector('#pane mark')?.scrollIntoView({block:'center'});}
+  if(at!=null&&tab==='transcript'){             // al minuto donde aparece, con la aguja ahí
+    activeTurn([...document.querySelectorAll('#pane .turn[data-t]')],at)
+      ?.scrollIntoView({block:'center'});
+    const a=$('#pl');if(a)a.currentTime=at;}
+  else if(query)document.querySelector('#pane mark')?.scrollIntoView({block:'center'});}
 
 function renderDetail(){
   const s=cur,dot=k=>({media:((s.paths||{}).shots||[]).length,notes:s.notes,minuta:s.minuta,
@@ -439,8 +540,8 @@ function renderDetail(){
              onkeydown="if(event.key==='Enter'){event.preventDefault();this.blur();}"
              >${esc(s.name||'Sesión')}</div>
         <button class="iconbtn fav ${s.fav?'on':''}" title="Favorito" aria-label="Favorito"
-                onclick="toggleFav()">${s.fav?'★':'☆'}</button>
-        <button class="iconbtn" title="Opciones" aria-label="Opciones" onclick="menu(event,'${s.id}')">⋯</button>
+                onclick="toggleFav()">${ico(s.fav?'starFilled':'star')}</button>
+        <button class="iconbtn" title="Opciones" aria-label="Opciones" onclick="menu(event,'${s.id}')">${ico('more')}</button>
       </div>
       <div class="meta">${esc(s.date+' · '+s.time+' · '+fmtDur(s.dur))}</div>
     </div>
@@ -474,7 +575,7 @@ function renderPane(){
              guardaran los tiempos de cada turno, así que el texto no puede seguir al audio.</span>
              <button class="pill sm" onclick="resync()">Sincronizar con el audio</button></div>`:'')
         +(!url&&!sync?`<div class="nosync">Sin audio guardado: no hay nada que sincronizar.</div>`:'')
-        +`<div class="actions"><button class="pill ghost sm" onclick="copyTranscript()">⧉ Copiar transcripción</button></div>`
+        +`<div class="actions"><button class="pill ghost sm" onclick="copyTranscript()">${ico('copy')} Copiar transcripción</button></div>`
         +turnRows(s);
       if(url&&sync)bindPlayer();
     }
@@ -487,8 +588,9 @@ function renderPane(){
       :`<div class="hint">Todavía no hay capturas de esta sesión. Se toman con el botón de la
           cámara del widget, mientras grabás.</div>`);
   }else if(tab==='summary'){
-    // la minuta también pone stage, pero el acta ya está: no hay por qué taparla
-    if(s.stage&&!/minuta/i.test(s.stage))p.innerHTML=spin(s.stage)
+    // la minuta y el acta provisoria que se rehace con Gemini también ponen stage, pero el
+    // acta ya está: no hay por qué taparla
+    if(s.stage&&!(s.summary&&/minuta|gemini/i.test(s.stage)))p.innerHTML=spin(s.stage)
       // transcribió y está resumiendo: sin esto parecía que no había nada que leer todavía
       +(s.status==='done'&&s.transcript?`<div class="hint aside">Mientras tanto, la transcripción
         ya está en <a onclick="setTab('transcript')">su pestaña</a>.</div>`:'');
@@ -496,31 +598,33 @@ function renderPane(){
     // falla, doSummary deja el error sin haber borrado nada
     else if(s.summary){p.className='content md';p.innerHTML=
       (s.sum_error?`<div class="warn">No se pudo rehacer: ${esc(s.sum_error)}</div>`:'')
+      +(s.acta_relevo?`<div class="warn">Acta provisoria, de ${esc(s.acta_relevo.modelo)}: Gemini
+        no respondió. Se rehace sola cuando vuelva, salvo que tildes acciones o hagas la minuta.</div>`:'')
       +md(s.summary,s.done||[])
-      +`<div class="actions"><button class="pill ghost sm" onclick="copyText(cur.summary,'Acta copiada ✓')">⧉ Copiar acta</button>
+      +`<div class="actions"><button class="pill ghost sm" onclick="copyText(cur.summary,'Acta copiada ✓')">${ico('copy')} Copiar acta</button>
         <button class="pill ghost sm" onclick="doSummary()"
-        ${s.status!=='done'?'disabled':''}>↻ Rehacer resumen</button></div>`;}
+        ${s.status!=='done'?'disabled':''}>${ico('refresh')} Rehacer resumen</button></div>`;}
     else p.innerHTML=(s.sum_error?`<div class="warn">No se pudo resumir: ${esc(s.sum_error)}</div>`:'')
       +`<div class="actions"><button class="pill" onclick="doSummary()"
-        ${s.status!=='done'?'disabled':''}>▶ Generar resumen</button></div>`;
+        ${s.status!=='done'?'disabled':''}>${ico('play')} Generar resumen</button></div>`;
   }else if(tab==='minuta'){
     // Se pide a mano, cuando se va a enviar: el acta sale sola, la minuta no gasta cuota de más
     if(s.stage)p.innerHTML=spin(s.stage);
     else if(s.minuta){p.className='content md';p.innerHTML=
       (s.min_error?`<div class="warn">No se pudo rehacer: ${esc(s.min_error)}</div>`:'')
       +md(s.minuta)
-      +`<div class="actions"><button class="pill ghost sm" onclick="copyText(cur.minuta,'Minuta copiada ✓')">⧉ Copiar minuta</button>
-        <button class="pill ghost sm" onclick="doMinuta()">↻ Rehacer minuta</button></div>`;}
+      +`<div class="actions"><button class="pill ghost sm" onclick="copyText(cur.minuta,'Minuta copiada ✓')">${ico('copy')} Copiar minuta</button>
+        <button class="pill ghost sm" onclick="doMinuta()">${ico('refresh')} Rehacer minuta</button></div>`;}
     else p.innerHTML=(s.min_error?`<div class="warn">No se pudo redactar: ${esc(s.min_error)}</div>`:'')
       +`<div class="hint pad">La minuta es el documento formal para enviar a los asistentes:
         orden del día, acuerdos numerados con responsable y fecha. Sale del acta en un solo
         request${s.summary?'':' (si todavía no hay acta, se genera primero)'}.</div>
         <div class="actions"><button class="pill" onclick="doMinuta()"
-        ${s.status!=='done'||!(s.transcript||s.notes)?'disabled':''}>▶ Generar minuta</button></div>`;
+        ${s.status!=='done'||!(s.transcript||s.notes)?'disabled':''}>${ico('play')} Generar minuta</button></div>`;
   }else if(tab==='notes'){
     p.className='content notes';
     p.innerHTML=`<div class="notebar">
-        <button class="pill ghost sm" onclick="newNote()">+ Nueva nota</button>
+        <button class="pill ghost sm" onclick="newNote()">${ico('note')} Nueva nota</button>
         <span class="hint">Se guardan solas. Al resumir, la IA las mezcla con la transcripción.
           Las que llevan hora aparecen en su minuto de la transcripción.</span>
       </div>
@@ -528,19 +632,40 @@ function renderPane(){
     let t;$('#ta').oninput=e=>{cur.notes=e.target.value;
       clearTimeout(t);t=setTimeout(()=>pywebview.api.save_notes(s.id,e.target.value),600);};
   }else if(tab==='info'){
-    const P=s.paths||{},sh=P.shots||[];
+    const P=s.paths||{},sh=P.shots||[],[co='',pr='']=(s.project||'').split('/');
+    const opts=a=>[...new Set(a)].map(x=>`<option value="${esc(x)}">`).join('');
     p.className='content info';
     p.innerHTML=`
+      <h4>Proyecto</h4>
+      <div class="arow proj">
+        <input id="pco" list="dlco" placeholder="Empresa (vacío = Bandeja)" value="${esc(co)}"
+          aria-label="Empresa" onchange="saveProject()">
+        <input id="ppr" list="dlpr" placeholder="Proyecto" value="${esc(pr)}"
+          aria-label="Proyecto" onchange="saveProject()">
+        <datalist id="dlco">${opts((s.projects||[]).map(x=>x.split('/')[0]))}</datalist>
+        <datalist id="dlpr">${opts((s.projects||[]).map(x=>x.split('/')[1]||'').filter(Boolean))}</datalist>
+      </div>
+      <input id="ptags" class="tags" placeholder="Tags: medidor virtual, scada…" aria-label="Tags"
+        value="${esc((s.tags||[]).join(', '))}" onchange="saveProject()">
+      <div class="hint">Al cambiarlo, los archivos de la sesión se mueven a notas/Empresa/Proyecto.</div>
+      ${s.project?`<h4>Documentos del proyecto</h4>
+      <div class="actions">
+        <button class="pill ghost sm pdoc" onclick="projDoc('project_summary')">${ico('refresh')} Resumen del proyecto</button>
+        <button class="pill ghost sm pdoc" onclick="projDoc('project_bugs')">${ico('bug')} Revisar bugs</button>
+        <button class="pill ghost sm" onclick="openProject()">${ico('folder')} Abrir</button>
+      </div>
+      <div class="hint">Cada uno gasta 1 request y lee solo las actas nuevas desde la última vez.
+        Quedan en notas/${esc(s.project)}/resumen y /bugs.</div>`:''}
       <h4>Transcripción</h4>
       <div class="path" title="Mostrar en el Explorador" onclick='reveal(${jsarg(P.json)})'
         >${esc(P.json)}</div>
       <div class="hint">Ahí vive todo lo de esta sesión: el texto, el resumen, las notas y el chat.</div>
-      <div class="actions"><button class="pill ghost sm" onclick="exportMd()">⤓ Exportar .md</button></div>
+      <div class="actions"><button class="pill ghost sm" onclick="openFolder()">${ico('folder')} Abrir carpeta</button></div>
       <h4>Audio de auditoría</h4>
       ${P.audio?`<div class="path" title="Mostrar en el Explorador" onclick='reveal(${jsarg(P.audio)})'
           >${esc(P.audio)}</div>
         <div class="actions">
-          <button class="pill sm" onclick='openp(${jsarg(P.audio)})'>▶ Escuchar</button>
+          <button class="pill sm" onclick='openp(${jsarg(P.audio)})'>${ico('play')} Escuchar</button>
           <button class="pill danger sm" onclick="delAudio()">Borrar audio</button>
         </div>
         <div class="hint">Se abre con tu reproductor de Windows: un WAV de una hora son ~110 MB y
@@ -577,9 +702,29 @@ async function copyText(txt,ok){
 }
 const copyTranscript=()=>copyText(turnsOf(cur).map(x=>(x.who?x.who+': ':'')+x.text).join('\n\n'),
                                   'Transcripción copiada ✓');
-async function exportMd(){
-  const r=await pywebview.api.export_md(cur.id);
-  if(r.ok){reveal(r.path);toast('Exportado ✓');}else toast('⚠ No se pudo exportar');
+// F3: resumen y bugs del proyecto, a pedido (cada uno es 1 request de la cuota)
+async function projDoc(fn){
+  const bs=[...document.querySelectorAll('.pdoc')];bs.forEach(b=>b.disabled=true);
+  toast(fn==='project_bugs'?'Revisando bugs…':'Actualizando el resumen…');
+  let r;try{r=await pywebview.api[fn](cur.project);}catch(e){r={ok:false,msg:String(e)};}
+  bs.forEach(b=>b.disabled=false);
+  toast((r.ok?'':'⚠ ')+r.msg);
+}
+async function openProject(){
+  const r=await pywebview.api.open_project(cur.project);
+  if(!r.ok)toast('⚠ No se pudo abrir la carpeta del proyecto');
+}
+async function saveProject(){
+  const id=cur.id,pj=[$('#pco').value.trim(),$('#ppr').value.trim()].filter(Boolean).join('/');
+  const r=await pywebview.api.set_project(id,pj,$('#ptags').value);
+  if(!r.ok)return toast('⚠ No se pudo mover la sesión');
+  const m=findMeta(id);if(m){m.project=r.project;m.tags=r.tags;}
+  if(cur&&cur.id===id){cur.project=r.project;cur.tags=r.tags;}
+  renderList();toast(r.project?'Movida a '+r.project+' ✓':'En la Bandeja ✓');
+}
+async function openFolder(){             // la carpeta del proyecto, con la sesión seleccionada
+  const r=await pywebview.api.open_folder(cur.id);
+  if(!r.ok)toast('⚠ '+(r.msg||'No se pudo abrir la carpeta'));
 }
 // Lo que genera la IA tarda: stage optimista para que el poll traiga el progreso real, y al
 // terminar se relee la sesión entera (el acta trae además el título y borra los tildes viejos).
@@ -746,7 +891,7 @@ $('#q').oninput=e=>{$('#qx').style.display=e.target.value?'':'none';clearTimeout
 function clearSearch(){$('#q').value='';$('#qx').style.display='none';
   if(query){query='';cur=null;loadList();}}
 $('#qx').onclick=clearSearch;
-$('#favf').onclick=()=>{favOnly=!favOnly;$('#favf').className='favf'+(favOnly?' on':'');renderList();};
+$('#favf').onclick=()=>{favOnly=!favOnly;$('#favf').innerHTML=ico(favOnly?'starFilled':'star');$('#favf').className='favf'+(favOnly?' on':'');renderList();};
 $('#pendb').onclick=showPending;
 
 window.refresh=async(sid)=>{await loadList(sid||undefined);};
@@ -780,18 +925,18 @@ const setDark=d=>document.documentElement.dataset.theme=d?'dark':'light';
 // qué significa cada tema lo decide dark_mode() en Python, para el widget y para acá
 const applyTheme=async()=>setDark(await pywebview.api.is_dark(theme));
 function drawSettings(){
-  $('#sw').className='sw'+(keepAudio?' on':'');
-  $('#sw2').className='sw'+(labelSp?' on':'');
-  $('#sw').setAttribute?.('aria-checked',String(keepAudio));
-  $('#sw2').setAttribute?.('aria-checked',String(labelSp));
+  for(const[id,v]of[['sw',keepAudio],['sw2',labelSp],['sw3',startup],['sw4',askRec],['sw5',screenRead],['sw6',debugOn]]){
+    $('#'+id).className='sw'+(v?' on':'');$('#'+id).setAttribute?.('aria-checked',String(v));}
   document.querySelectorAll('#themes button').forEach(b=>b.className=b.dataset.t===theme?'on':'');
   document.querySelectorAll('#edges button').forEach(b=>b.className=b.dataset.e===edge?'on':'');
 }
 function openSettings(){
   closeMenu();
+  settingsSection('recording');
   pywebview.api.get_settings().then(s=>{
     keepAudio=s.keep_audio;labelSp=s.label_speakers;theme=s.theme||'auto';edge=s.edge||'top';
-    saved={keepAudio,labelSp,theme,edge};        // para Cancelar
+    startup=!!s.startup;askRec=s.ask_record!==false;screenRead=!!s.screen_read;debugOn=!!s.debug;
+    saved={keepAudio,labelSp,theme,edge,startup,askRec,screenRead,debugOn};        // para Cancelar
     $('#me').value=s.name||'';
     $('#key').value='';$('#gkey').value='';$('#smsg').textContent='';
     $('#gkey').placeholder=s.gemini_set?'•••••••• (guardada, se usa para resumir)':'AIza…';
@@ -801,7 +946,7 @@ function openSettings(){
   $('#mask').classList.add('show');
 }
 function cancelSettings(){                  // deshace lo tocado, incluido el tema en vivo
-  ({keepAudio,labelSp,theme,edge}=saved);applyTheme();$('#mask').classList.remove('show');
+  ({keepAudio,labelSp,theme,edge,startup,askRec,screenRead,debugOn}=saved);applyTheme();$('#mask').classList.remove('show');
 }
 function setTheme(t){theme=t;applyTheme();drawSettings();}
 function setEdge(e){edge=e;drawSettings();}   // el widget lo toma al guardar (relee settings.json)
@@ -813,11 +958,15 @@ async function showWidget(){
   toast(r.msg);
 }
 $('#pill').onclick=showWidget;
-const flipKeep=()=>{keepAudio=!keepAudio;drawSettings();},flipLabel=()=>{labelSp=!labelSp;drawSettings();};
-$('#sw').onclick=flipKeep;$('#sw2').onclick=flipLabel;
-$('#sw').onkeydown=e=>{if(e.key===' '||e.key==='Enter'){e.preventDefault();flipKeep();}};
-$('#sw2').onkeydown=e=>{if(e.key===' '||e.key==='Enter'){e.preventDefault();flipLabel();}};
-$('#mask').onclick=e=>{if(e.target===$('#mask'))cancelSettings();};   // clic fuera = cancelar
+const flips={sw:()=>keepAudio=!keepAudio,sw2:()=>labelSp=!labelSp,sw3:()=>startup=!startup,
+             sw4:()=>askRec=!askRec,sw5:()=>screenRead=!screenRead,
+             sw6:()=>debugOn=!debugOn};
+for(const id in flips){
+  const f=()=>{flips[id]();drawSettings();};
+  $('#'+id).onclick=f;
+  $('#'+id).onkeydown=e=>{if(e.key===' '||e.key==='Enter'){e.preventDefault();f();}};
+}
+
 $('#cmask').onclick=e=>{if(e.target===$('#cmask'))closeConfirm();};  // clic fuera = no eliminar
 // Primer arranque: que los dos canales entran se comprueba ANTES de grabar una hora
 async function testAudio(){
@@ -831,6 +980,11 @@ async function testAudio(){
     +(ok('loop')?'Audio de la PC ✓':'Audio de la PC: sin señal (¿sonaba algo?)');
   $('#amsg').className='hint '+(ok('mic')&&ok('loop')?'ok':'err');
 }
+async function publishAll(){
+  $('#pbtn').disabled=true;$('#pmsg').textContent='Publicando…';
+  const r=await pywebview.api.publish_all();
+  $('#pbtn').disabled=false;$('#pmsg').textContent=r.msg;
+}
 async function testKey(){$('#smsg').textContent='Probando…';$('#smsg').className='msg';
   // prueba las dos: la de Gemini es la que va a resumir, así que un dedazo ahí tiene que verse acá
   const r=await pywebview.api.test_key($('#key').value.trim(),$('#gkey').value.trim(),
@@ -843,8 +997,8 @@ async function dropGemini(){
 async function saveSettings(){
   const st=await pywebview.api.save_settings(keepAudio,labelSp,$('#key').value.trim(),theme,
                                              $('#me').value.trim(),$('#gkey').value.trim(),
-                                             $('#cmodel').value.trim(),edge);
-  myName=st.name||'';saved={keepAudio,labelSp,theme,edge};
+                                             $('#cmodel').value.trim(),edge,startup,askRec,screenRead,debugOn);
+  myName=st.name||'';saved={keepAudio,labelSp,theme,edge,startup,askRec,screenRead,debugOn};
   if(cur)renderDetail();                    // cambió a quién marcar como "yo" y las menciones
   $('#smsg').textContent='Guardado ✓';$('#smsg').className='msg ok';
   setTimeout(()=>$('#mask').classList.remove('show'),500);

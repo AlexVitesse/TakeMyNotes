@@ -11,8 +11,9 @@ Regla: **cada arreglo deja un `assert`**. Sin check no está terminado.
 
 ## `python takemynotes.py --selftest`
 
-Tarda unos 20 s. Trabaja en una carpeta temporal (`NOTAS` y `SETTINGS_PATH` se redirigen), así que
-no toca tus notas. Hace una captura real del escritorio y levanta un servidor de medios en
+Tarda unos 20 s. Trabaja en una carpeta temporal (`LIB`, `NOTAS` y `SETTINGS_PATH` se redirigen),
+así que no toca tus notas. Hace una captura real del escritorio, pasa una imagen por el OCR de
+Windows (necesita el idioma es-MX, que viene instalado) y levanta un servidor de medios en
 loopback. No llama a Groq ni a Gemini: los clientes son falsos (`SimpleNamespace`), y `Groq` y
 `_env_key` se reemplazan durante la prueba de punta a punta.
 
@@ -31,7 +32,11 @@ Qué cubre, por área:
 | Concurrencia | ver [concurrencia.md](concurrencia.md#cómo-se-prueba) |
 | Persistencia | DPAPI ida y vuelta; key nunca en claro; `_plain` sin bucle de escritura |
 | Índice | FTS5: AND, prefijo, título, notas, borrado |
-| API de la ventana | lista (con caché y `nosum`), búsqueda, notas, renombrar sesión y hablante, favoritos, reintentos, exportar `.md`, rutas, servidor de medios con Range y sus rechazos (token, `..`, subcarpetas) |
+| API de la ventana | lista (con caché y `nosum`), búsqueda, notas, renombrar sesión y hablante, favoritos, reintentos, rutas, servidor de medios con Range y sus rechazos (token, `..`, extensiones) |
+| Grabación (1.0002) | seguir al dispositivo por defecto con un `soundcard` falso; hueco sin dispositivo rellenado con ceros; mute con ceros; bandeja (despacho sin el hilo); «¿grabo?» |
+| Bóveda (1.0003) | migración a `.app/`; publicar, renombrar, mover de proyecto, importar, borrar sin resucitar; fuente inmutable salvo el hablante; minuta con imágenes; proyecto saneado; minuto en la búsqueda |
+| Proyecto (1.0004) | `proyecto.md` con solo las actas nuevas; bugs nuevos, actualizados e inventados; `TEMAS:` y antecedentes en la minuta |
+| Pantalla (1.0005) | `meeting_name` (Zoom, Meet, Teams); el «¿grabo?» al abrirse la reunión; OCR real de una imagen; OCR de capturas → búsqueda con minuto, minuta y `capturas.json`; `names_in`; participantes al acta; captura de una sola ventana |
 | Widget | geometría del notch; clics; arrastre; mute y pausa; niveles en vivo; aviso de canal mudo; tooltips; atajo global (con `toggle` falso); protocolo de cierre; plegado, _peek_, ocupado y fijado; los cuatro bordes; `edge` en `save_settings` |
 
 ## `node check_ui.js`
@@ -63,3 +68,28 @@ Lo que depende de layout, de hardware o de servicios reales:
   desinstalar y comprobar que `notas\` sigue.
 - **Calidad del acta y de la minuta**: con 3 reuniones reales (una corta, una con eco, una larga),
   comparando contra las actas anteriores. Ningún test automático dice si el acta es buena.
+
+## Lectura de pantalla: prueba de concepto (F4.0)
+
+La corre la app sola (`uia_probe`, punto 5.0 de `docs/plan-2026-10-21.md`): con «Leer la pantalla»
+y el modo diagnóstico activados, una vez por grabación, al minuto de detectar la reunión. Lista lo
+que la ventana expone por UI Automation (lo mismo que lee un lector de pantalla) en muestras cada
+0,5 s durante hasta 30 s; lo que cambia entre muestras es el candidato a «quién habla». Va al log
+como líneas `uia: …`.
+
+| App | Participantes (UIA) | Quién habla (UIA) | OCR de la ventana | Subtítulos en vivo |
+|---|---|---|---|---|
+| Zoom (05/10, panel cerrado) | **No**: 4 paneles sin nombres («Video content», «Meeting tools»…) | **No** | **Sí**: lee los nombres de los mosaicos («Eric Vazqu», «… 's screen») en ~2 s por imagen | Sin medir |
+| Teams | Sin medir | Sin medir | Sin medir | Sin medir |
+| Meet | Sin medir | Sin medir | Sin medir | Sin medir |
+
+OCR de Windows (`Windows.Media.Ocr`) disponible en esta PC: es-MX, es-ES, en-US. Desde Python va
+por Windows PowerShell 5.1 (`ocr_png`), ~2 s por imagen contando el arranque.
+
+Por UIA, Zoom no dice quién habla. **Por imagen sí** (5.3, 21/10): el mosaico del que habla tiene un
+borde verde `(0, 255, 145)`. En las 61 capturas reales se encontró en 28, y el OCR del mosaico
+ampliado dio el nombre bien en todas, salvo una letra («Albertd»), que se corrige contra los nombres
+ya vistos. Teams y Meet: falta una captura con alguien hablando para medir su color.
+
+Preguntas en vivo (F4.5 → 5.5) ya no dependen de esto: van con Whisper sobre el audio que se graba.
+A mano: grabar con un video de YouTube sonando, Ctrl+Alt+P, «¿de qué hablaron hace un minuto?».

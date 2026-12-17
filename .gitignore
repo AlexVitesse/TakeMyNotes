@@ -25,3 +25,4 @@ __pycache__/
 
 # config local de Claude Code
 .claude/settings.local.json
+poc-pantalla.txt
