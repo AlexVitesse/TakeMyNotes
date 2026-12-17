@@ -3401,6 +3401,7 @@ class Widget:
         self._probed = False          # ya se corrió la sonda de UIA en esta grabación (5.0)
         self.rec_speakers = []        # [(offset, nombre)] cada vez que cambia quién habla (5.3)
         self._tip = self._tip_tag = self._tip_job = None
+        self._hov, self._hover_k, self._hover_job = None, 0, None   # animación al pasar el mouse
         self._read_theme()
         self._draw()
         hide_from_capture(self.root)
@@ -3421,7 +3422,7 @@ class Widget:
         self.root.bind("<ButtonRelease-1>", self._drop)
         self.c.bind("<Motion>", self._motion)
         self.c.bind("<Enter>", lambda e: self._unfold())
-        self.c.bind("<Leave>", lambda e: self._set_tip(None))
+        self.c.bind("<Leave>", lambda e: (self._set_tip(None), self._set_hover(None)))
         threading.Thread(target=auto_retry, args=(self,), daemon=True).start()
         threading.Thread(target=self._hotkey, daemon=True).start()
         self.tray = self._tray()
@@ -3603,7 +3604,32 @@ class Widget:
         return None
 
     def _motion(self, e):
-        self._set_tip(self._tip_at(*self._from(e.x, e.y)))
+        tag = self._tip_at(*self._from(e.x, e.y))
+        self._set_tip(tag)
+        self._set_hover(tag)
+
+    # 17/12: al pasar el mouse, el halo crece y el ícono sube un poco, en HOVER_STEPS cuadros.
+    # Solo transforma lo que ya se dibuja; _draw borra y repinta todo, así que cada cuadro es un
+    # _draw (unos 40 items: barato) y no hay estado que deshacer.
+    HOVER_STEPS, HOVER_MS = 4, 28
+
+    def _set_hover(self, tag):
+        if tag == "lvl" or tag in self.NEEDS_REC and not self.recording:
+            tag = None                    # las barritas y los apagados no se animan
+        if tag == self._hov:
+            return
+        self._hov, self._hover_k = tag, 0
+        if self._hover_job:
+            self.root.after_cancel(self._hover_job)
+            self._hover_job = None
+        self._hover_step()
+
+    def _hover_step(self):
+        self._hover_job = None
+        self._draw()
+        if self._hov and self._hover_k < self.HOVER_STEPS:
+            self._hover_k += 1
+            self._hover_job = self.root.after(self.HOVER_MS, self._hover_step)
 
     def _set_tip(self, tag):
         """Cambia el tooltip pendiente o visible. Aparece a los 600 ms de quedarse encima."""
@@ -4086,6 +4112,12 @@ class Widget:
             col = col or p["icon"]
             if tag in self.NEEDS_REC and not self.recording:
                 return p["edge"], p["pill"]              # apagado: ni halo ni acción
+            if self._pressed != tag and self._hov == tag:
+                k = self._hover_k / self.HOVER_STEPS     # 0 → 1 mientras entra el mouse
+                h, (x, y) = self.HALO * (0.55 + 0.45 * k), base(a)
+                bg = shade(p["pill"], 1 + (press - 1) * 0.6 * k)
+                c.create_oval(x - h, y + 27 - h, x + h, y + 27 + h, fill=bg, outline="", tags=tag)
+                return shade(col, 1 + (press - 1) * 0.25 * k), bg
             if self._pressed != tag:
                 return col, p["pill"]
             bg = shade(p["pill"], press)
@@ -4103,6 +4135,8 @@ class Widget:
             if key not in self._icon_images:
                 self._icon_images[key] = ImageTk.PhotoImage(widget_icon(*key), master=self.root)
             x, y = base(a)
+            if self._hov == tag and self._pressed != tag:       # sube 1,5 px al pasar encima
+                cy -= 1.5 * self._hover_k / self.HOVER_STEPS
             c.create_image(x, y + cy, image=self._icon_images[key], tags=tag)
 
         mc, _ = halo(self.MIC, "mic")
@@ -4123,7 +4157,8 @@ class Widget:
         rc = "#ff3b30" if self.recording else "#0066cc"
         if self._pressed == "rec":
             rc = shade(rc, 0.78)
-        r = self.RECR - 2 if self._pressed == "rec" else self.RECR
+        r = (self.RECR - 2 if self._pressed == "rec" else
+             self.RECR + (1 if self._hov == "rec" and self._hover_k else 0))   # crece 1 px
         icon(self.REC, "stop" if self.recording else "record", rc, "rec", size=2*r, cy=26)
         self._shown = self._state()
 
@@ -6296,6 +6331,17 @@ def selftest():
     # tooltips: por coordenadas, así que sobreviven al repintado de cada tick
     assert w._tip_at(Widget.REC, 26) == "rec" and w._tip_at(Widget.GEAR, 27) == "gear"
     assert w._tip_at(Widget.ASK, 27) == "ask" and "ask" in Widget.NEEDS_REC   # P7, 17/12
+    # 17/12: al pasar el mouse el halo crece en HOVER_STEPS cuadros; los apagados no se animan
+    w._set_hover("gear")
+    while w._hover_job:
+        w.root.after_cancel(w._hover_job); w._hover_step()
+    assert w._hov == "gear" and w._hover_k == Widget.HOVER_STEPS
+    assert len(w.c.find_withtag("gear")) == 2, "halo + ícono"
+    w._set_hover(None)
+    assert w._hov is None and w._hover_job is None and len(w.c.find_withtag("gear")) == 1
+    rec_ = w.recording; w.recording = False
+    w._set_hover("mic"); assert w._hov is None, "sin grabar, el micro no se anima"
+    w.recording = rec_
     rec_, live_ = w.recording, w.live
     w.recording = False
     w._hit("ask", w._open_ask)
