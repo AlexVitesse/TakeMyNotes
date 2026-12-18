@@ -641,7 +641,9 @@ def names_in(lines):
 # en 28 de 61 capturas reales, todas con el nombre bien.
 # ponytail: por color. Teams y Meet sin medir: una captura con alguien hablando alcanza para
 # agregar el suyo. Si una app cambia de tema, agregar el color nuevo.
-SPEAKING_RGB = [(0, 255, 145),            # Zoom
+SPEAKING_RGB = [(0, 255, 145),            # Zoom hasta noviembre
+                (68, 208, 88),            # Zoom Workplace, 18/12: el verde cambió y no se
+                                          # detectó ningún borde en una reunión de 1 h
                 (89, 204, 240)]           # Meet, medido el 17/12 en 20261110_120309 (3 de 5)
 SPEAKING_TOL = 60                         # suma de las diferencias por canal
 TILE_MIN = (60, 40)                       # un mosaico más chico que esto no es un mosaico
@@ -707,14 +709,27 @@ def orador_crop(im):
     return im.crop((int(w * x0), int(h * y0), int(w * x1), int(h * y1)))
 
 
-def orador_name(im):
+ORADOR_CADA = 10                          # s mínimos entre dos OCR de la etiqueta
+
+
+def orador_name(im, vistos=None):
     """El nombre de la etiqueta del mosaico grande (vista de orador) -> '' si no se lee.
-    names_in deja afuera los botones de la barra («Audio», «Video»: una sola palabra)."""
+    names_in deja afuera los botones de la barra («Audio», «Video»: una sola palabra).
+    vistos: Counter de los nombres que el OCR de participantes leyó en la ventana. Solo vale un
+    nombre visto ahí al menos 2 veces: con pantalla compartida la franja cae sobre la
+    diapositiva, y el 18/12 «Demo Pinsa» (texto de una lámina) quedó como hablante."""
     crop = orador_crop(im)
     p = os.path.join(NOTAS, f"_orador_{os.getpid()}.png")
     try:
         crop.resize((crop.width * 2, crop.height * 2)).save(p)
-        return (names_in(ocr_png(p)) or [""])[0]
+        for n in names_in(ocr_png(p)):
+            if vistos is None:
+                return n
+            ok = [v for v, c in list(vistos.items()) if c >= 2]   # list: otro hilo lo llena
+            hit = difflib.get_close_matches(n, ok, 1, .85)  # el OCR erra una letra
+            if hit:
+                return hit[0]
+        return ""
     finally:
         try:
             os.remove(p)
@@ -4490,9 +4505,12 @@ class Widget:
                 # P4: sin borde en Zoom, la vista de orador. El OCR (~2 s) solo cuando cambia la
                 # etiqueta: una huella de 48×12 en grises, que cuesta microsegundos
                 huella = np.asarray(orador_crop(im).convert("L").resize((48, 12)), np.int16)
-                if (orador[0] is None or np.abs(huella - orador[0]).mean() > 8
+                # el 18/12 la huella cambiaba cada 3 s (la franja agarra video o la lámina):
+                # 195 OCR en una hora. Con ORADOR_CADA, una vez cada 10 s como mucho
+                if time.time() - orador[2] >= ORADOR_CADA and (
+                        orador[0] is None or np.abs(huella - orador[0]).mean() > 8
                         or time.time() - orador[2] > 300):
-                    orador = (huella, orador_name(im), time.time())
+                    orador = (huella, orador_name(im, self.rec_people), time.time())
                 name = orador[1]
             if name != last and self.rec_id == sid:
                 last = name
@@ -6623,11 +6641,21 @@ def selftest():
     red[50, 107:213] = red[117, 104:216] = SPEAKING_RGB[0]       # arriba y abajo, recortadas
     red[57:111, 100] = red[57:111, 219] = SPEAKING_RGB[0]        # costados, más afuera
     assert speaking_rect(red), "miniatura con esquinas redondeadas"
+    # 18/12: el verde nuevo de Zoom Workplace, en sus dos tonos (borde y brillo de adentro)
+    for col in ((67, 207, 85), (74, 233, 95)):
+        nuevo = np.zeros((300, 400, 3), np.uint8)
+        nuevo[50, 107:213] = nuevo[117, 104:216] = col
+        nuevo[57:111, 100] = nuevo[57:111, 219] = col
+        assert speaking_rect(nuevo), col
     # P4: la etiqueta del mosaico grande en la vista de orador; los botones no son nombres
     o_ = globals()["ocr_png"]
     globals()["ocr_png"] = lambda p: ["Audio", "Video", "Angel Maldonado", "Participants"]
     try:
         assert orador_name(_I.new("RGB", (971, 515))) == "Angel Maldonado"
+        # 18/12: solo si el OCR de participantes lo vio (2+ veces): no el texto de una lámina
+        C_ = __import__("collections").Counter
+        assert orador_name(_I.new("RGB", (971, 515)), C_({"Angel Maldonado": 1})) == ""
+        assert orador_name(_I.new("RGB", (971, 515)), C_({"Angel Maldonad": 3})) == "Angel Maldonad"
     finally:
         globals()["ocr_png"] = o_
     assert clean_tile_name(["Ox", "Felipe Antonio's screen", "Juan Alberto Ruiz"]) == "Juan Alberto Ruiz"
