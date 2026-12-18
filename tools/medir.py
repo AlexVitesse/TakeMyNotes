@@ -77,6 +77,12 @@ def medir_import():
 
 def tamanos():
     out = {}
+    app = os.path.join(RAIZ, "dist", "TakeMyNotes")      # el build en carpeta (1.0007): todo junto
+    if os.path.isdir(app):
+        mb = sum(os.path.getsize(os.path.join(r, f)) for r, _, fs in os.walk(app) for f in fs) / 2**20
+        exe = os.path.join(app, "TakeMyNotes.exe")
+        fecha = os.path.getmtime(exe) if os.path.exists(exe) else os.path.getmtime(app)
+        out["dist/TakeMyNotes/ (carpeta)"] = (mb, time.strftime("%Y-%m-%d", time.localtime(fecha)))
     for carpeta in ("dist", "Output"):
         d = os.path.join(RAIZ, carpeta)
         for f in os.listdir(d) if os.path.isdir(d) else []:
@@ -122,6 +128,7 @@ def main():
             malos.append(f"RAM de {rol}: {r['ram_mb']:.0f} MB > {lim}")
     if "widget" in pr and pr["widget"]["cpu_pct"] > UMBRAL["cpu_reposo_pct"]:
         print("  (CPU del widget alta: si no está grabando ni transcribiendo, es un problema)")
+        malos.append(f"CPU del widget en reposo: {pr['widget']['cpu_pct']:.1f} % > {UMBRAL['cpu_reposo_pct']}")
 
     imp = medir_import()
     print(f"\nimport takemynotes: {imp:.2f} s")
@@ -131,7 +138,7 @@ def main():
     print("\nEjecutables:")
     for f, (mb, fecha) in tamanos().items():
         print(f"  {f}: {mb:.0f} MB ({fecha})")
-        if mb > UMBRAL["exe_mb"]:
+        if mb > UMBRAL["exe_mb"] and "carpeta" not in f:   # 90 MB descomprimida es normal
             malos.append(f"{f}: {mb:.0f} MB > {UMBRAL['exe_mb']}")
 
     print("\nDel log (segundos):")

@@ -40,7 +40,7 @@
 <div id="cmask" class="mask"><div class="modal">
   <h3 id="ctitle"></h3>
   <div class="hint" id="ctext"></div>
-  <input id="cin" type="text" maxlength="24" style="display:none">
+  <input id="cin" aria-labelledby="ctitle" type="text" maxlength="24" style="display:none">
   <div class="mrow">
     <button class="pill ghost" onclick="closeConfirm()">Cancelar</button>
     <button class="pill danger" id="cyes" onclick="confirmYes()">Eliminar</button>
@@ -74,7 +74,7 @@
     <div id="sw5" class="sw" role="switch" tabindex="0" aria-label="Leer la pantalla de la reunión"></div>
   </div>
 <div class="row">
-    <label>Tu nombre</label>
+    <label for="me">Tu nombre</label>
     <input id="me" type="text" placeholder="Eric" maxlength="24">
     <div class="hint">Etiqueta tus turnos con tu nombre en vez de «Yo», y marca cuando los demás
       te mencionan. Se aplica a las sesiones nuevas.</div>
@@ -109,13 +109,13 @@
   </div></section>
 <section id="settings-ai" class="settings-section" aria-labelledby="heading-ai" hidden><h2 id="heading-ai">Inteligencia artificial</h2>
 <div class="row">
-    <label>API key de Groq</label>
+    <label for="key">API key de Groq</label>
     <input id="key" type="password" placeholder="gsk_…">
     <div class="hint">Transcribe y, si no pones la de abajo, también resume.
       Se guarda cifrada (DPAPI) en settings.json.</div>
   </div>
 <div class="row">
-    <label>API key de Gemini <span class="opt">opcional, para el resumen</span></label>
+    <label for="gkey">API key de Gemini <span class="opt">opcional, para el resumen</span></label>
     <input id="gkey" type="password" placeholder="AIza…">
     <div class="hint">Resume la reunión entera de una pasada. Ojo: en el plan gratuito, Google
       entrena con lo que le mandes.</div>
@@ -133,7 +133,7 @@
     </details>
   </div>
 <div class="row">
-    <label>Modelo para los resúmenes <span class="opt">opcional</span></label>
+    <label for="cmodel">Modelo para los resúmenes <span class="opt">opcional</span></label>
     <input id="cmodel" type="text" maxlength="64" placeholder="">
     <div class="hint">Vacío usa el del proveedor activo. Un modelo de Groq (openai/gpt-oss-120b)
       hace que resuma Groq aunque haya key de Gemini, que queda de respaldo. Con Gemini, si el
@@ -479,13 +479,13 @@ function renderList(){
     const chev=f=>`<span class="chev">${ico(f?'right':'down')}</span>`;
     for(const c of Object.keys(co).sort()){
       const ps=co[c],n=Object.values(ps).reduce((a,x)=>a+x.length,0),f=!opened.has(c);
-      h+=`<div class="grp co${f?'':' open'}" onclick='fold(${jsarg(c)})'>${chev(f)}${ico('building')}<span class="nm">${esc(c)}</span><span class="n">${n}</span></div>`;
+      h+=`<div class="grp co${f?'':' open'}" role="button" tabindex="0" aria-expanded="${!f}" onclick='fold(${jsarg(c)})'>${chev(f)}${ico('building')}<span class="nm">${esc(c)}</span><span class="n">${n}</span></div>`;
       if(f)continue;
       h+='<div class="tree">';
       for(const p of Object.keys(ps).sort()){
         if(!p){h+=ps[p].map(itemHtml).join('');continue;}
         const k=c+'/'+p,fp=shut.has(k);
-        h+=`<div class="ph" onclick='foldProj(${jsarg(k)})'>${chev(fp)}${ico('folder')}<span class="nm">${esc(p)}</span><span class="n">${ps[p].length}</span></div>`;
+        h+=`<div class="ph" role="button" tabindex="0" aria-expanded="${!fp}" onclick='foldProj(${jsarg(k)})'>${chev(fp)}${ico('folder')}<span class="nm">${esc(p)}</span><span class="n">${ps[p].length}</span></div>`;
         if(!fp)h+='<div class="tree">'+ps[p].map(itemHtml).join('')+'</div>';}
       h+='</div>';}
     if(inbox.length||!Object.keys(co).length){
@@ -541,6 +541,8 @@ async function select(id,at){
   pendView=false;
   $('#detail').innerHTML=skeleton;              // no congelar la vista mientras carga
   cur=await pywebview.api.get_session(id);
+  if(cur.project){const[c,p='']=cur.project.split('/');   // ↑/↓ no cae en una sesión plegada
+    if(!opened.has(c))fold(c);if(shut.has(c+'/'+p))foldProj(c+'/'+p);}
   if(query&&cur.transcript)tab='transcript';    // desde el buscador: al fragmento, no al resumen
   renderList();renderDetail();
   document.querySelector('.sitem.sel')?.scrollIntoView?.({block:'nearest'});
@@ -798,19 +800,19 @@ async function donePending(sid,i,el){
 function openAct(sid){tab='summary';select(sid);}
 // Nada irreversible sin pasar por acá. El "sí" vive en una variable, no en el DOM: el modal no
 // puede quedar apuntando a una sesión que ya no es la seleccionada.
-let onYes=null;
+let onYes=null,lastFocus=null;
 function askConfirm(title,text,fn,label){
   closeMenu();
   $('#ctitle').textContent=title;$('#ctext').textContent=text;$('#cin').style.display='none';
   // el rojo es para lo irreversible: si la acción no borra nada, el botón no puede parecer que sí
   $('#cyes').textContent=label||'Eliminar';
   $('#cyes').className='pill'+(label?'':' danger');
-  onYes=fn;$('#cmask').classList.add('show');}
+  onYes=fn;lastFocus=document.activeElement;$('#cmask').classList.add('show');$('#cyes').focus();}
 function askPrompt(title,text,value,fn,label){  // el mismo modal, con un campo de texto
   askConfirm(title,text,fn,label);
   const i=$('#cin');i.style.display='';i.value=value||'';i.focus();i.select&&i.select();
   i.onkeydown=e=>{if(e.key==='Enter')confirmYes();};}
-function closeConfirm(){$('#cmask').classList.remove('show');onYes=null;}
+function closeConfirm(){$('#cmask').classList.remove('show');onYes=null;lastFocus?.focus?.();}
 function confirmYes(){const f=onYes,v=$('#cin').value.trim();closeConfirm();if(f)f(v);}
 function del(){
   askConfirm('¿Eliminar "'+(cur.name||'esta sesión')+'"?',
@@ -924,6 +926,7 @@ function moveSel(d){                     // ↑/↓ en la lista, sin tener que i
   if(n&&(!cur||n.id!==cur.id))select(n.id);}
 const inField=t=>!!t&&(/^(INPUT|TEXTAREA|BUTTON|AUDIO|SELECT)$/.test(t.tagName||'')||t.isContentEditable);
 document.addEventListener('keydown',e=>{
+  if((e.key==='Enter'||e.key===' ')&&e.target.getAttribute?.('role')==='button'){e.preventDefault();e.target.click();return;}
   const confirmOpen=$('#cmask').classList.contains('show'),setOpen=$('#mask').classList.contains('show');
   if(e.key==='Escape'){                  // Esc cierra lo de arriba; en el buscador, lo vacía
     if(confirmOpen)closeConfirm();
@@ -950,6 +953,7 @@ function drawSettings(){
   document.querySelectorAll('#themes button').forEach(b=>b.className=b.dataset.t===theme?'on':'');
   document.querySelectorAll('#edges button').forEach(b=>b.className=b.dataset.e===edge?'on':'');
 }
+function closeMask(){$('#mask').classList.remove('show');$('.app').inert=false;lastFocus?.focus?.();}
 function openSettings(){
   closeMenu();
   settingsSection('recording');
@@ -963,10 +967,11 @@ function openSettings(){
     $('#cmodel').value=s.chat_model||'';$('#cmodel').placeholder=s.chat_model_def||'';
     $('#delg').style.display=s.gemini_set?'':'none';
     drawSettings();applyTheme();});
-  $('#mask').classList.add('show');
+  lastFocus=document.activeElement;$('.app').inert=true;   // Tab no se escapa a la lista de abajo
+  $('#mask').classList.add('show');$('#me').focus();
 }
 function cancelSettings(){                  // deshace lo tocado, incluido el tema en vivo
-  ({keepAudio,labelSp,theme,edge,startup,askRec,screenRead,debugOn}=saved);applyTheme();$('#mask').classList.remove('show');
+  ({keepAudio,labelSp,theme,edge,startup,askRec,screenRead,debugOn}=saved);applyTheme();closeMask();
 }
 function setTheme(t){theme=t;applyTheme();drawSettings();}
 function setEdge(e){edge=e;drawSettings();}   // el widget lo toma al guardar (relee settings.json)
@@ -1021,7 +1026,7 @@ async function saveSettings(){
   myName=st.name||'';saved={keepAudio,labelSp,theme,edge,startup,askRec,screenRead,debugOn};
   if(cur)renderDetail();                    // cambió a quién marcar como "yo" y las menciones
   $('#smsg').textContent='Guardado ✓';$('#smsg').className='msg ok';
-  setTimeout(()=>$('#mask').classList.remove('show'),500);
+  setTimeout(closeMask,500);
 }
 window.addEventListener('pywebviewready',boot);
 </script>
