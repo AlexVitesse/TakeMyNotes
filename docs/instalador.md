@@ -46,7 +46,8 @@ build.bat
   instalador no arranca y lo dice.
 - **WebView2:** la ventana de notas lo necesita. Windows 11 lo trae; Windows 10 puede no tenerlo.
   Si falta, al terminar el instalador avisa y ofrece abrir la descarga de Microsoft. El widget
-  funciona igual sin él.
+  funciona igual sin él. En una instalación silenciosa (`/SILENT`, `/VERYSILENT`) el aviso se
+  responde solo con «no» (`SuppressibleMsgBox`), para no trabarla.
 
 ## Sin firma: SmartScreen
 
@@ -62,7 +63,9 @@ Para que quien lo recibe compruebe que es el archivo que mandaste, pasale tambi�
 certutil -hashfile dist\TakeMyNotes-Setup-<versión>.exe SHA256
 ```
 - **Al actualizar**, `PrepareToInstall` ejecuta el `.exe` instalado con `--quit` antes de
-  reemplazarlo. **Al desinstalar**, `[UninstallRun]` hace lo mismo antes de borrarlo. Si no, el
+  reemplazarlo. Si la app no se cerró (por ejemplo, porque estás grabando y elegiste seguir),
+  `--quit` sale con código 1 y el instalador se detiene con «TakeMyNotes sigue abierto…» en vez
+  de pisar archivos en uso (desde la 1.0007; las anteriores siempre devuelven 0). **Al desinstalar**, `[UninstallRun]` hace lo mismo antes de borrarlo. Si no, el
   `.exe` quedaría en uso. `CloseApplications=no` porque el Restart Manager de Windows no sabe
   preguntarle al widget si está grabando.
 - **El desinstalador no borra tus datos**: `notas\` (marcada `uninsneveruninstall`) y
@@ -81,7 +84,7 @@ Mantenimiento:
 | (ninguno) | Abre el widget; si ya hay uno (mutex `Local\TakeMyNotes.widget`), no hace nada | final de `takemynotes.py` |
 | `--window` | Abre la ventana; si ya hay una, la trae al frente | `window_main`, `focus_window` |
 | `--settings` | Abre la ventana en Configuración | `launch_window("settings")` → archivo `.action` |
-| `--quit` | Cierra widget y ventana y espera (hasta 15 s) a que terminen | `quit_all` |
+| `--quit` | Cierra widget y ventana y espera (hasta 15 s) a que terminen. Sale con 1 si alguno sigue abierto | `quit_all` |
 | `--selftest` | Corre los checks | `selftest` |
 
 ### Cómo cierra `--quit`
