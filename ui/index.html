@@ -397,7 +397,7 @@ function typing(){const a=document.activeElement;
 function freshCur(s){                   // datos nuevos del disco para el detalle abierto
   if(typing()){if(document.activeElement.id==='ta')s.notes=cur.notes;cur=s;return;}
   cur=s;renderDetail();}
-let tick=0,stamp=null,polling=false;
+let stamp=null,polling=false;
 async function poll(){
   // con un backend lento, un tick puede tardar más que el intervalo: sin esto se solapan y
   // dos refreshList escriben la lista a la vez
@@ -406,8 +406,9 @@ async function poll(){
   try{await pollOnce();}finally{polling=false;}
 }
 async function pollOnce(){
-  // el ⚙ del widget cada 10 s y no cada 2,5: sin nada pendiente el poll no cruza el puente
-  if(tick++%4===0)doAction(await pywebview.api.take_action());
+  // el ⚙ del widget (y --settings) en cada tick: cada 10 s parecía que no hacía nada, y un
+  // stat más cada 2,5 s no se nota
+  doAction(await pywebview.api.take_action());
   // ¿cambió el contenido de notas/? Un stat contra el mtime de la carpeta. Sin esto, la sesión
   // que el widget acababa de grabar NO aparecía en la lista hasta reabrir la ventana o buscar:
   // el poll solo refrescaba las que ya estaban en pantalla.

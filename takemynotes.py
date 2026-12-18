@@ -3233,21 +3233,31 @@ TIPS = {"rec": "Grabar / detener (Ctrl+Shift+R)", "mic": "Cortar mi micrófono",
 EDGES = ("top", "bottom", "left", "right")   # dónde va el notch (settings.json: "edge")
 
 
-def work_area():
-    """(izq, arriba, der, abajo) del escritorio sin la barra de tareas: abajo, el notch se
-    apoya encima de ella y no la tapa."""
-    r = wintypes.RECT()
-    ctypes.windll.user32.SystemParametersInfoW(0x0030, 0, ctypes.byref(r), 0)   # SPI_GETWORKAREA
-    return r.left, r.top, r.right, r.bottom
+class _MONITORINFO(ctypes.Structure):
+    _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT),
+                ("rcWork", wintypes.RECT), ("dwFlags", wintypes.DWORD)]
 
 
-def screen_area():
-    """El área donde va el notch: la de trabajo (sin la barra de tareas), salvo que la app de
-    adelante esté en pantalla completa. Ahí la barra no se ve y el notch quedaba flotando a su
-    altura, tapando el video o la presentación: se apoya en el borde real de la pantalla.
-    # ponytail: solo el monitor principal, igual que work_area()."""
+def monitor_rects(x=0, y=0):
+    """(monitor, trabajo) del monitor más cercano a (x, y), cada uno (izq, arriba, der, abajo).
+    El trabajo es sin la barra de tareas: abajo, el notch se apoya encima y no la tapa.
+    (0, 0) es siempre el principal."""
+    u, mi = ctypes.windll.user32, _MONITORINFO()
+    mi.cbSize = ctypes.sizeof(mi)
+    hm = u.MonitorFromPoint(wintypes.POINT(int(x), int(y)), 2)     # MONITOR_DEFAULTTONEAREST
+    u.GetMonitorInfoW(hm, ctypes.byref(mi))
+    m, w = mi.rcMonitor, mi.rcWork
+    return (m.left, m.top, m.right, m.bottom), (w.left, w.top, w.right, w.bottom)
+
+
+def screen_area(x=0, y=0):
+    """El área donde va el notch, en el monitor de (x, y): la de trabajo (sin la barra de
+    tareas), salvo que la app de adelante esté en pantalla completa EN ESE monitor. Ahí la
+    barra no se ve y el notch quedaba flotando a su altura, tapando el video o la
+    presentación: se apoya en el borde real de la pantalla."""
     u = ctypes.windll.user32
-    sw, sh, h = u.GetSystemMetrics(0), u.GetSystemMetrics(1), u.GetForegroundWindow()
+    (ml, mt, mr, mb), work = monitor_rects(x, y)
+    h = u.GetForegroundWindow()
     if h:
         cls = ctypes.create_unicode_buffer(64)
         u.GetClassNameW(h, cls, 64)
@@ -3255,9 +3265,9 @@ def screen_area():
         # el escritorio (Progman/WorkerW) también mide la pantalla entera y no es pantalla completa
         if (cls.value not in ("Progman", "WorkerW", "Shell_TrayWnd", "TkTopLevel")
                 and u.GetWindowRect(h, ctypes.byref(r))
-                and r.left <= 0 and r.top <= 0 and r.right >= sw and r.bottom >= sh):
-            return 0, 0, sw, sh
-    return work_area()
+                and r.left <= ml and r.top <= mt and r.right >= mr and r.bottom >= mb):
+            return ml, mt, mr, mb
+    return work
 
 
 WDA_EXCLUDEFROMCAPTURE = 0x11
@@ -3776,6 +3786,12 @@ class Widget:
             if getattr(self, "tray", None):
                 self.tray.update_menu()
         edge = st.get("edge") if st.get("edge") in EDGES else "top"
+        # pos = [x, y, borde]: dónde se soltó el notch. Si después se cambió de borde en ⚙, de
+        # ese lugar solo vale el monitor: va al centro de su borde nuevo
+        pos, self._pos = st.get("pos"), None
+        if isinstance(pos, list) and len(pos) == 3:
+            l, t, r, b = monitor_rects(pos[0], pos[1])[1]
+            self._pos = tuple(pos[:2]) if pos[2] == edge else ((l + r) // 2, (t + b) // 2)
         if edge != self.edge:
             self.edge = edge
             self._place()
@@ -3789,17 +3805,27 @@ class Widget:
         n = self.W + 2 * self.EAR
         return (self.H, n) if self._vertical() else (n, self.H)
 
-    def _place(self, keep=False):
-        """Al centro del borde elegido, dentro del área de trabajo (sin la barra de tareas).
-        keep: se reacomoda sin perder dónde lo dejó el usuario a lo largo del borde."""
-        (w, h), (l, t, r, b), E = self._size(), screen_area(), self.EAR
-        self._area = (l, t, r, b)
+    def _center(self):
+        """El centro del notch en pantalla. De lo último que puso _place y no de winfo_x,
+        que hasta el próximo update de Tk sigue dando la posición anterior."""
+        (w, h), (x, y) = self._size(), self._xy
+        return x + w // 2, y + h // 2
+
+    def _place(self, keep=False, at=None):
+        """En el borde elegido del monitor donde está (o donde lo dejó el usuario la última vez,
+        `pos` en settings.json; si no, al centro del principal), dentro del área de trabajo.
+        keep: se reacomoda sin perder dónde está a lo largo del borde. at: (x, y) de pantalla
+        hacia donde se arrastra: el monitor que toque y el punto a lo largo de su borde."""
+        (w, h), E = self._size(), self.EAR
+        c = at or (self._center() if keep else self._pos)
+        (l, t, r, b) = self._area = screen_area(*c) if c else screen_area()
         x = {"left": l, "right": r - w}.get(self.edge, (l + r - self.W) // 2 - E)
         y = {"top": t, "bottom": b - h}.get(self.edge, (t + b - self.W) // 2 - E)
-        if keep and self._vertical():
-            y = min(max(self.root.winfo_y(), t - E), b - self.W - E)
-        elif keep:
-            x = min(max(self.root.winfo_x(), l - E), r - self.W - E)
+        if c and self._vertical():
+            y = min(max(c[1] - h // 2, t - E), b - self.W - E)
+        elif c:
+            x = min(max(c[0] - w // 2, l - E), r - self.W - E)
+        self._xy = (x, y)
         self.c.config(width=w, height=h)
         self.root.geometry(f"{w}x{h}+{x}+{y}")
 
@@ -4169,8 +4195,9 @@ class Widget:
         if sub:                       # 46..149 de ancho: el halo del micro arranca en 149
             warn = self.idle == "warn"
             font = ("Segoe UI", 7 if V else 9 if warn else 8, "bold" if warn else "normal")
-            kw = dict(anchor="n", width=50, justify="center") if V else dict(anchor="w")
-            c.create_text(*(P(self.VSUB, 27) if V else P(self.CLOCK, 38)), text=sub, font=font,
+            kw = dict(anchor="n", justify="center") if V else dict(anchor="w")
+            c.create_text(*(P(self.VSUB, 27) if V else P(self.CLOCK, 38)),
+                          text=self._fit(sub, font) if V else sub, font=font,
                           fill=p["warn"] if warn or sub == mudo else p["dim"],
                           tags="keep" if warn else "drag", **kw)
         press = 1.35 if p is DARK else 0.75          # apretado: aclarar en oscuro, oscurecer en claro
@@ -4239,13 +4266,31 @@ class Widget:
         self._dx, self._dy = e.x_root - self.root.winfo_x(), e.y_root - self.root.winfo_y()
 
     def _move(self, e):
-        """Solo se desliza a lo largo de su borde, sin salirse del área de trabajo."""
-        (l, t, r, b), E = self._area, self.EAR
+        """Se desliza a lo largo de su borde; pasado el final del monitor, sigue en el borde del
+        de al lado (el monitor más cercano al punto, a media altura del actual)."""
+        (l, t, r, b), (w, h) = self._area, self._size()
         if self._vertical():
-            x, y = self.root.winfo_x(), min(max(e.y_root - self._dy, t - E), b - self.W - E)
+            at = ((l + r) // 2, e.y_root - self._dy + h // 2)
         else:
-            x, y = min(max(e.x_root - self._dx, l - E), r - self.W - E), self.root.winfo_y()
-        self.root.geometry(f"+{x}+{y}")
+            at = (e.x_root - self._dx + w // 2, (t + b) // 2)
+        self._place(at=at)
+        self._moved = True
+
+    def _fit(self, txt, font, w=48):
+        """El estado en el notch vertical (54 de ancho): una palabra por línea, o dos si
+        entran, y la que no entra se abrevia con punto. Con width= de Tk, «transcribiendo»
+        se partía en «transcribie / ndo»."""
+        import tkinter.font as tkfont
+        f = tkfont.Font(root=self.root, font=font)
+        out = []
+        for p in txt.split():
+            while len(p) > 2 and f.measure(p) > w:
+                p = p.rstrip(".")[:-1] + "."
+            if out and f.measure(out[-1] + " " + p) <= w:
+                out[-1] += " " + p
+            else:
+                out.append(p)
+        return "\n".join(out)
 
     def _pin(self, _e=None):
         """Clic derecho: queda fijo abierto (o lo suelta)."""
@@ -4255,8 +4300,18 @@ class Widget:
 
     def _drop(self, _e=None):
         """El release se escucha en la ventana y no en un tag del canvas: mientras se arrastra
-        no se repinta, pero si igual se perdiera el item, el flag tiene que soltarse."""
+        no se repinta, pero si igual se perdiera el item, el flag tiene que soltarse.
+        Si se movió, la próxima vez arranca ahí (`pos` en settings.json)."""
         self._dragging = False
+        if getattr(self, "_moved", False):
+            self._moved = False
+            self._pos = self._center()
+            try:
+                st = load_settings()
+                st["pos"] = [*self._pos, self.edge]
+                save_settings(st)
+            except Exception:
+                log.warning("no se pudo guardar la posición del notch", exc_info=True)
 
     def _keep(self):
         """Clic en "¿seguir?": la reunión sigue viva aunque nadie hable."""
@@ -4551,7 +4606,7 @@ class Widget:
         # `% 10` de _screen_tick caía siempre en impar y la lectura de pantalla no corría
         if self._ticks % 4 or not self.root.winfo_viewable():
             return
-        if screen_area() != self._area:
+        if screen_area(*self._center()) != self._area:
             self._place(keep=True)
         self.root.attributes("-topmost", True)
 
@@ -6747,6 +6802,25 @@ def selftest():
     w._animate(1, instant=True); w._pinned = True
     w._fold(); assert w._open == 1 and not w._anim, "fijado nunca"
     w._pinned = False
+    # 18/12: el estado vertical no parte palabras; lo que no entra se abrevia con punto
+    import tkinter.font as tkfont
+    f7 = ("Segoe UI", 7, "normal")
+    for txt in ("transcribiendo 2", "¿seguir grabando?", "en pausa", "sin audio de la PC"):
+        lin = w._fit(txt, f7).split("\n")
+        assert all(tkfont.Font(root=w.root, font=f7).measure(x) <= 48 for x in lin), lin
+        assert all(a.rstrip(".") in txt for x in lin for a in x.split()), lin
+    # 18/12: dónde se soltó el notch, en su monitor; cambiado el borde, al centro del nuevo
+    mon, work = monitor_rects()
+    assert work[0] >= mon[0] and work[2] <= mon[2] and screen_area() in (mon, work)
+    w.edge = "top"; w._place(at=(work[0] + 300, work[1] + 5))
+    assert abs(w._center()[0] - (work[0] + 300)) <= 1 and w._area in (mon, work)
+    w._moved = True; w._drop()
+    assert load_settings()["pos"] == [w._center()[0], w._center()[1], "top"]
+    w.edge = None; w._st_mtime = -1; w._read_theme()
+    assert w._pos == (w._center()[0], w._center()[1])
+    st = load_settings(); st["edge"] = "left"; save_settings(st); w._st_mtime = -1; w._read_theme()
+    assert w._pos == ((work[0] + work[2]) // 2, (work[1] + work[3]) // 2)
+    st["edge"] = "top"; st.pop("pos"); save_settings(st); w._st_mtime = -1; w._read_theme(); w._place()
     # los cuatro bordes: cada control cae dentro de la ventana y el tooltip lo encuentra
     w.recording = True
     for e in EDGES:

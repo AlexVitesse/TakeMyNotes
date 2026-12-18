@@ -5,6 +5,13 @@ El detalle y el *por qué* de cada decisión están en los mensajes de commit (`
 
 ## [Sin publicar]
 
+### Cambiado
+
+- **El notch recuerda dónde lo dejaste**, también en otro monitor: arrastrándolo más allá del
+  borde pasa al monitor de al lado.
+- En los costados, el estado del notch ya no parte las palabras.
+- Configuración se abre en 2,5 s desde el widget con la ventana ya abierta (antes, hasta 10).
+
 ## [1.0007] — 2026-12-17
 
 ### Cambiado
