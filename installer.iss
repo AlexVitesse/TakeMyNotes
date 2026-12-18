@@ -94,9 +94,9 @@ procedure CurStepChanged(CurStep: TSetupStep);
 var Code: Integer;
 begin
   if (CurStep = ssPostInstall) and not WebView2Instalado() then
-    if MsgBox('Falta Microsoft Edge WebView2, que usa la ventana de notas.' + #13#10 +
+    if SuppressibleMsgBox('Falta Microsoft Edge WebView2, que usa la ventana de notas.' + #13#10 +
               '¿Abrir la página de descarga? (el widget funciona igual sin él)',
-              mbConfirmation, MB_YESNO) = IDYES then
+              mbConfirmation, MB_YESNO, IDNO) = IDYES then
       ShellExec('open', 'https://go.microsoft.com/fwlink/p/?LinkId=2124703', '', '',
                 SW_SHOWNORMAL, ewNoWait, Code);
 end;
@@ -109,6 +109,8 @@ var
 begin
   Result := '';
   Exe := ExpandConstant('{app}\{#AppExe}');
-  if FileExists(Exe) then
-    Exec(Exe, '--quit', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  // la 1.0006 y anteriores devuelven 0 siempre; desde la 1.0007, 1 si siguen abiertas
+  if FileExists(Exe) and Exec(Exe, '--quit', '', SW_HIDE, ewWaitUntilTerminated, Code)
+     and (Code <> 0) then
+    Result := 'TakeMyNotes sigue abierto (¿grabando o transcribiendo?). Ciérralo y vuelve a intentar.';
 end;

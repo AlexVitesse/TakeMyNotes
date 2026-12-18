@@ -1642,7 +1642,9 @@ def chat(client, system, user, tries=4, out=None, effort=None):
         # Groq no: su 429 es el balde POR MINUTO entre tramos, se espera y pasa; cortar a los 2
         # mandaba el acta a Gemini (SPRINT, 09/10)
         tries = min(tries, 2)
-    for i in range(1, tries + 1):
+    i = 0
+    while i < tries:
+        i += 1
         # reasoning_effort solo a gpt-oss: el "pensar" sale del mismo balde de tokens por minuto
         # y otro modelo podría rechazar un parámetro que no conoce
         extra = {"reasoning_effort": effort} if effort and "gpt-oss" in model else None
@@ -1673,6 +1675,9 @@ def chat(client, system, user, tries=4, out=None, effort=None):
             # contra Gemini devuelve otro catálogo. Con Gemini, un 404 se reporta tal cual.
             if getattr(e, "status_code", None) == 404 and model == CHAT and switch_chat(client):
                 model = CHAT
+                if hasattr(client, "modelo"):
+                    client.modelo = model     # con_relevo anota quién escribió el acta
+                i -= 1    # el reemplazo tiene sus intentos: antes, un 404 en el último salía sin texto
                 continue          # con otro modelo, y sin gastar la espera del rate limit
             if i == tries or not _retryable(e):
                 raise
@@ -2405,8 +2410,8 @@ def _do_transcription(sid):
 
 def cerrar_audio(sid, chans, keep):
     """El .wav de auditoría (si keep) mezclando `chans`, y fuera todos los canales de la sesión
-    (CANALES). En modo diagnóstico no se borran: se renombran a `{sid}_mic.wav`, `_loop.wav` y
-    `_micaec.wav` para medir el eco después (plan-2026-10-22, E2). Sin el guion bajo adelante no
+    (CANALES). En modo diagnóstico no se borran: se renombran a `{sid}_mic.wav` y `_loop.wav`
+    (`_micaec.wav` solo en sesiones de antes del 17/12, sin AEC ya no se genera) para medir el eco (plan-2026-10-22, E2). Sin el guion bajo adelante no
     los ve _audio_huerfano ni el barrido.
     # ponytail: el doble de disco por reunión; se borran a mano al apagar debug."""
     guardar = log.isEnabledFor(logging.DEBUG) and os.path.exists(spath(sid))
@@ -3946,6 +3951,9 @@ class Widget:
         # Tcl ("alloc: invalid block", la app se cae con código 3 al cerrar con la ✕).
         if self.tray:
             self.tray.stop()          # si no, el icono queda huérfano en la bandeja
+        if self._hover_job:
+            self.root.after_cancel(self._hover_job)
+            self._hover_job = None
         self.root.after_idle(self.root.destroy)
 
     def _round(self, x1, y1, x2, y2, r, **kw):
@@ -5289,6 +5297,22 @@ def selftest():
         assert chat(gq, "s", "u") == "ok" and len(n_) == 4
     finally:
         time.sleep = zz
+
+    # 404 en el único intento: el reemplazo tiene el suyo, y el cliente anota quién escribió
+    class E404(Exception):
+        status_code = 404
+    ida = []
+    def _crea404(model, **kw):
+        ida.append(model)
+        if len(ida) == 1:
+            raise E404()
+        return ns(choices=[ns(finish_reason="stop", message=ns(content="ok"))])
+    CHAT = "retirado"
+    g4 = ns(modelo=CHAT, models=ns(list=lambda: ns(data=[ns(id=CHAT_ALT[-1])])),
+            chat=ns(completions=ns(create=_crea404)))
+    assert chat(g4, "s", "u", tries=1) == "ok" and ida == ["retirado", CHAT_ALT[-1]]
+    assert g4.modelo == CHAT_ALT[-1]
+    CHAT = prev
 
     assert switch_chat(fake) and CHAT == CHAT_ALT[-1]
     assert not switch_chat(fake)      # ya estamos en el único que existe: no hay a dónde saltar
@@ -6751,7 +6775,7 @@ if __name__ == "__main__":
     if "--selftest" in sys.argv:
         selftest()
     elif "--quit" in sys.argv:
-        quit_all()
+        sys.exit(0 if quit_all() else 1)
     elif "--settings" in sys.argv:
         launch_window("settings")
     else:

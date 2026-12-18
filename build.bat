@@ -14,7 +14,9 @@ REM pystray._win32 a mano: congelado, PyInstaller no lo detecta y el icono de la
 echo.
 echo Listo: dist\TakeMyNotes\TakeMyNotes.exe
 REM la versión sale de takemynotes.py (VERSION): una sola, la del CHANGELOG
+set "VER="
 for /f %%V in ('.venv\Scripts\python -c "import takemynotes;print(takemynotes.VERSION)"') do set "VER=%%V"
+if not defined VER (echo No se pudo leer VERSION de takemynotes.py & goto :err)
 echo (La API key se pone dentro de la app, en Configuracion.)
 
 REM Instalador con carpeta en el menu Inicio (installer.iss). Opcional: solo si esta Inno Setup 6
