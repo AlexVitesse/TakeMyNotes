@@ -12,6 +12,14 @@ El detalle y el *por qué* de cada decisión están en los mensajes de commit (`
 - En los costados, el estado del notch ya no parte las palabras.
 - Configuración se abre en 2,5 s desde el widget con la ventana ya abierta (antes, hasta 10).
 
+### Corregido
+
+- **Zoom cambió el verde del borde de quien habla** (actualización del 16/12): no se detectaba a
+  nadie. Se agregó el color nuevo.
+- La vista de orador de Zoom lee la etiqueta como mucho cada 10 s (eran 195 lecturas por hora) y
+  solo acepta nombres que ya salieron en la lista de participantes: con pantalla compartida
+  tomaba texto de una lámina como hablante.
+
 ## [1.0007] — 2026-12-17
 
 ### Cambiado
