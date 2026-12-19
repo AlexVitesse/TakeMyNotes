@@ -701,8 +701,17 @@ function renderPane(){
       ${sh.length?`<div class="path" title="Mostrar en el Explorador"
           onclick='reveal(${jsarg(sh[0])})'>${esc(P.dir||'')}</div>`:''}`;
   }else if(tab==='chat'){
-    p.innerHTML=(s.chat||[]).map(m=>`<div class="msg q">${esc(m.q)}</div><div class="msg a md">${md(m.a)}</div>`).join('')
-      ||'<div style="color:var(--muted-48)">Pregunta lo que quieras sobre esta sesión.</div>';
+    const C=s.chat||[];
+    p.innerHTML=C.length
+      ?`<div class="chathead"><button class="pill sm" onclick="clearChat()" ${asking?'disabled':''}
+          >Borrar conversación</button></div>`
+        +C.map((m,i)=>`<div class="msg q">${esc(m.q)}</div>`+(m.a==='…'
+          ?'<div class="msg a typing" role="status" aria-label="Pensando"><i></i><i></i><i></i></div>'
+          :`<div class="msg a md">${cites(md(m.a),s)}<button class="iconbtn cpy" title="Copiar respuesta"
+              aria-label="Copiar respuesta" onclick="copyAns(${i})">${ico('copy')}</button></div>`)).join('')
+      :`<div style="color:var(--muted-48)">Pregunta lo que quieras sobre esta sesión.</div>`
+        +(s.transcript?`<div class="chips">${chips(s).map(q=>`<button class="chip"
+            onclick='askChip(${jsarg(q)})'>${esc(q)}</button>`).join('')}</div>`:'');
     cb.className='chatbar';
     // Con una pregunta en vuelo el input se apaga: una segunda pisaba la respuesta de la primera
     cb.innerHTML=`<input id="cq" aria-label="Pregunta sobre esta sesión" ${asking?'disabled':''}
@@ -771,9 +780,31 @@ async function ask(){
   let r;
   try{r=await pywebview.api.ask(s.id,q);}catch(e){r={ok:false,msg:String(e)};}
   finally{asking=false;}
-  s.chat.pop();s.chat.push({q,a:r.ok?r.a:'⚠ '+r.msg});
-  if(cur&&cur.id===s.id){cur.chat=s.chat;if(tab==='chat'){renderPane();$('#cq').focus();}}
+  // si falla no queda en la conversación (Python tampoco la guardó): la pregunta vuelve al input
+  s.chat.pop();if(r.ok)s.chat.push({q,a:r.a});else toast('⚠ '+r.msg);
+  if(cur&&cur.id===s.id){cur.chat=s.chat;if(tab==='chat'){renderPane();
+    if(!r.ok)$('#cq').value=q;$('#cq').focus();}}
 }
+// Sugerencias para el chat vacío: fijas y con los temas del acta, sin gastar cuota
+const chips=s=>['¿Qué se decidió?','¿Qué pendientes quedaron y de quién?',
+  '¿Qué cifras o fechas se dijeron?',...(s.temas||[]).slice(0,2).map(t=>`¿Qué se dijo sobre ${t}?`)];
+function askChip(q){$('#cq').value=q;ask();}
+const copyAns=i=>copyText(cur.chat[i].a,'Respuesta copiada ✓');
+function clearChat(){
+  askConfirm('Borrar conversación','Se borran las preguntas y respuestas de esta sesión. '
+    +'La transcripción, el acta y las notas no se tocan.',async()=>{
+    const r=await pywebview.api.clear_chat(cur.id);
+    if(r.ok){cur.chat=[];renderDetail();}});}
+// Las citas [mm:ss] de una respuesta saltan a ese turno de la transcripción y lo reproducen.
+// Solo si la sesión tiene turnos con tiempo, y nunca un minuto que pase de lo que duró.
+function cites(h,s){
+  if(!turnsOf(s).some(x=>x.t!=null))return h;
+  return h.replace(/\[(\d{1,3}):([0-5]\d)\]/g,(m,mm,ss)=>{const t=+mm*60+ +ss;
+    return s.dur&&t>s.dur+5?m:`<a class="from" onclick="goAt(${t})">${m}</a>`;});}
+function goAt(t){
+  tab='transcript';renderDetail();
+  activeTurn([...document.querySelectorAll('#pane .turn[data-t]')],t)?.scrollIntoView({block:'center'});
+  const a=$('#pl');if(a){a.currentTime=t;a.play().catch(()=>{});}}
 async function toggleAct(i){
   const r=await pywebview.api.toggle_done(cur.id,i);
   if(r.ok)cur.done=r.done;

@@ -44,7 +44,7 @@ const api = new Function('return (function(){' + js + `
           confirmYes, closeConfirm, openSettings, settingsSection, ico, setEdge, saveSettings, cancelSettings, getEdge:()=>edge, jsarg, delAudio, itemHtml, poll, showWidget,
           resync, setQuery:q=>query=q, setCur:c=>cur=c, sess:s=>sessions=s, setMe:n=>myName=n,
           setTab:t=>tab=t, getCur:()=>cur, noteMarks, groupOf, ask, renderPane, renderList, fold, foldProj,
-          saveProject, projDoc};})()`)();
+          saveProject, projDoc, cites, chips};})()`)();
 
 // 7: la lista agrupa Bandeja › Empresa › Proyecto; plegar oculta; buscando es plana
 api.sess([{ id: 'a', name: 'Suelta', date: '2026-10-01' },
@@ -316,6 +316,23 @@ assert.strictEqual(els['#ta'].value.match(/— \d\d:\d\d —/g).length, 2);
   await vuelo;
   assert.deepStrictEqual(api.getCur().chat, [{ q: 'primera', a: 'respuesta' }]);
   assert.ok(!els['#chatbar'].innerHTML.includes('disabled'));
+  assert.ok(els['#pane'].innerHTML.includes('Copiar respuesta') && els['#pane'].innerHTML.includes('Borrar conversación'));
+  // si falla, no queda en el chat y la pregunta vuelve al input
+  el('#cq').value = 'tercera';
+  const mala = api.ask();
+  assert.ok(els['#pane'].innerHTML.includes('typing'), 'puntos mientras piensa');
+  answer({ ok: false, msg: 'sin cuota' });
+  await mala;
+  assert.strictEqual(api.getCur().chat.length, 1);
+  assert.strictEqual(el('#cq').value, 'tercera');
+  assert.match(els['#toast'].textContent, /sin cuota/);
+  // citas [mm:ss]: enlace solo con turnos con tiempo y dentro de la duración
+  const conT = { dur: 120, turns: [{ t: 0, who: 'Ana', text: 'x' }] };
+  assert.ok(api.cites('a [01:15] b', conT).includes('goAt(75)'));
+  assert.ok(!api.cites('a [09:00] b', conT).includes('goAt'), 'minuto fuera de la reunión');
+  assert.strictEqual(api.cites('a [01:15]', { transcript: 'Yo: x' }), 'a [01:15]');
+  assert.deepStrictEqual(api.chips({ temas: ['LoRa', 'precios', 'otro'] }).slice(3),
+    ['¿Qué se dijo sobre LoRa?', '¿Qué se dijo sobre precios?']);
 
   // El widget se puede volver a invocar desde la ventana (su ✕ lo cierra del todo)
   await api.showWidget();

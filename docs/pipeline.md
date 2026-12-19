@@ -154,8 +154,17 @@ la próxima).
 
 ## 6. Chat — `ask_text`, `_ask`
 
-Si la transcripción cabe, una llamada. Si no, se pregunta tramo por tramo, se descartan los que
-responden `SIN DATOS` y se unifican las respuestas.
+El chat de una sesión manda `dialog_timed(s)` (cada turno con su `[mm:ss]`) con las reglas de
+`ASK_SYS`: primero la respuesta directa, después hasta 4 bullets **Quien** [mm:ss], y `NO_HABLO`
+si no se habló del tema. Las últimas `ASK_HIST` preguntas (con las respuestas cortadas a
+`ASK_HIST_CHARS`) van en el mensaje de usuario, para entender las de seguimiento. Así el system
+no cambia entre preguntas.
+
+Si cabe, una llamada. Si no, se pregunta tramo por tramo (el tamaño descuenta reglas e
+historial), se descartan los que responden `SIN DATOS` y se unifican conservando las citas. Con
+un solo tramo útil no se unifica. La pregunta en vivo usa el mismo `ask_text`, sin historial y
+con su propio texto (últimos 10 min y actas del proyecto). Ver
+[plan-2026-12-19-chat.md](plan-2026-12-19-chat.md).
 
 ## 7. Búsqueda — `sync_index`
 

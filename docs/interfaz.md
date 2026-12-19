@@ -100,7 +100,7 @@ blanco sobre un azul más fuerte en el claro (contraste ≥ 4,5:1).
 | 3 | Transcripción | Reproductor fijo arriba, en una tarjeta de vidrio (la píldora nativa del `<audio>` queda transparente); filas por turno con su minuto; clic = salta el audio. Las notas con hora aparecen en su minuto. Clic en la etiqueta de un hablante = renombrarlo en la sesión |
 | 4 | Media | Capturas de pantalla |
 | 5 | Notas | «+ Nueva nota» agrega `— hh:mm —`; se guarda sola |
-| 6 | Chat | Preguntas; el input se apaga mientras responde |
+| 6 | Chat | Preguntas y respuestas en burbujas: respuesta directa y citas **Quien** [mm:ss]; clic en el minuto = Transcripción y audio desde ahí. Recuerda las 3 preguntas anteriores. Copiar, «Borrar conversación», sugerencias con los temas del acta cuando está vacío. El input se apaga mientras responde y, si falla, la pregunta vuelve a él |
 | 7 | Info | Empresa / Proyecto y tags, rutas en disco, 📂 Abrir carpeta, escuchar o borrar el audio |
 
 ### Teclado

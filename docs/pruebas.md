@@ -25,6 +25,7 @@ Qué cubre, por área:
 | `chat()` | `content=None` con corte → aviso; vacío o `choices=[]` → error; `temperature`, tope de salida y `reasoning_effort` que se mandan |
 | Resumen | tramos con notas y `HASTA AHORA`; fecha en el acta; `split_title`; `store_summary` no pisa el nombre y borra los tildes; `cuando()`; `con_relevo` |
 | Acciones | `acciones()` sobre la misma acta que `check_ui.js`; `toggle_done`; `pending()` |
+| Chat de la sesión | `dialog_timed` con y sin tiempos; `_ask` de una pieza con `ASK_SYS` y solo 3 del historial recortados; por tramos con `SIN DATOS`, unificación y sin aciertos (`NO_HABLO`); `Api.ask` y `clear_chat` |
 | Minuta | un solo request, con el acta y la duración calculada; error guardado en `min_error` |
 | Audio | `rms`, `has_voice`, `canal_mudo`, `cleanup`; **25 min reales en 3 trozos** con su tiempo base; mezcla en streaming de 25 + 12 min; trozo mudo no se sube |
 | Transcripción de punta a punta | Groq falso: estado `done`, nombre desde el acta, `.wav` escrito, canales borrados; y el caso en que la sesión se borra en medio (1.3); y una sesión que ya no existe (3.1) |
@@ -52,7 +53,7 @@ selector) y un `pywebview.api` falso.
 | Lista | skeleton en sesiones en curso; punto de «sin acta»; grupos por fecha |
 | Confirmaciones | eliminar, borrar audio y sincronizar no llaman al backend sin confirmar; si eliminar falla, la sesión sigue |
 | Poll | el último tramo llega al detalle; **escribiendo no se repinta** y no se pierden las notas sin guardar |
-| Chat | el input se apaga en vuelo y una segunda pregunta se ignora |
+| Chat | el input se apaga en vuelo y una segunda pregunta se ignora; puntos en vuelo; si falla, la pregunta vuelve al input y no queda en el chat; copiar y borrar; `cites` (dentro y fuera de la duración, sin tiempos); `chips` con temas |
 | Varios | renombrar título (normalización), `jsarg` con rutas de Windows, «+ Nueva nota», widget, Configuración (incluida la posición del widget: Cancelar y Guardar) |
 
 ## Lo que hay que probar a mano

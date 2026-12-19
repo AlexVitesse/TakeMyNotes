@@ -1998,25 +1998,70 @@ def _summarize(client, notes, transcript, progress=None, when=""):
                 "TRANSCRIPCIÓN (resúmenes de cada tramo, en orden):\n" + joined)
 
 
-def ask_text(client, transcript, q):
-    return con_relevo(_ask, client, transcript, q)
+NO_HABLO = "No se habló de eso en esta sesión."
+ASK_HIST, ASK_HIST_CHARS = 3, 500   # el chat recuerda 3 preguntas, con la respuesta recortada
+
+ASK_SYS = f"""Respondés preguntas sobre UNA reunión, en español, usando SOLO la transcripción
+de abajo. Formato:
+- Primero la respuesta directa, de 1 a 3 frases, sin relleno ni introducción.
+- Después, si ayuda, hasta 4 bullets de evidencia: **Quien** [mm:ss]: lo que dijo, breve.
+- Solo usás minutos [mm:ss] que aparecen en la transcripción; nunca inventes uno. Si la
+  transcripción no trae minutos, los bullets van sin minuto.
+- Sin tablas ni encabezados.
+- Si la transcripción no dice nada sobre la pregunta, respondés exactamente:
+  {NO_HABLO}
+- La CONVERSACIÓN PREVIA sirve solo para entender a qué se refiere la pregunta ("¿y quién lo
+  dijo?"); los hechos salen de la transcripción, no de respuestas anteriores."""
 
 
-def _ask(client, transcript, q):
+def dialog_timed(s):
+    """La transcripción con el minuto de cada turno ("[mm:ss] Quien: texto"), para que el chat
+    pueda citar de dónde saca lo que dice y la ventana salte el audio ahí. Las sesiones viejas
+    no tienen turnos con tiempo: va el texto plano de siempre."""
+    T = [x for x in s.get("turns") or [] if x.get("t") is not None]
+    if not T:
+        return s.get("transcript") or ""
+    return "\n\n".join(f"[{int(x['t']) // 60:02d}:{int(x['t']) % 60:02d}] "
+                       + (f"{x['who']}: " if x.get("who") else "") + x.get("text", "")
+                       for x in T)
+
+
+def _historial(hist):
+    """Las últimas ASK_HIST preguntas del chat, para entender las de seguimiento."""
+    h = [m for m in (hist or []) if m.get("q") and m.get("a")][-ASK_HIST:]
+    if not h:
+        return ""
+    return "CONVERSACIÓN PREVIA:\n" + "\n\n".join(
+        f"P: {m['q']}\nR: {m['a'][:ASK_HIST_CHARS]}" for m in h) + "\n\n"
+
+
+def ask_text(client, transcript, q, hist=None):
+    return con_relevo(_ask, client, transcript, q, hist)
+
+
+def _ask(client, transcript, q, hist=None):
     """Igual que el resumen: si la transcripción no cabe en un request, se pregunta tramo por
-    tramo y se juntan las respuestas que trajeron algo."""
-    parts = split_text(transcript, getattr(client, "trozo", CHAT_CHARS))
-    if len(parts) <= 1:
-        return chat(client, "Responde en español usando SOLO esta transcripción:\n\n" + transcript, q)
-    hits = [a for a in (chat(client, "Responde en español usando SOLO este tramo de la "
-                              "transcripción. Si el tramo no dice nada sobre la pregunta, "
-                              "responde exactamente SIN DATOS.\n\n" + p, q)
+    tramo y se juntan las respuestas que trajeron algo. El historial va en el mensaje de usuario:
+    el system (reglas + transcripción) queda igual entre preguntas."""
+    user = _historial(hist) + f"PREGUNTA: {q}"
+    trozo = getattr(client, "trozo", CHAT_CHARS)
+    if len(ASK_SYS) + len(transcript) + len(user) + 40 <= trozo:
+        return chat(client, f"{ASK_SYS}\n\nTRANSCRIPCIÓN:\n{transcript}", user)
+    parts = split_text(transcript, max(2000, trozo - len(ASK_SYS) - len(user) - 200))
+    hits = [a for a in (chat(client, f"{ASK_SYS}\n\nOJO: esto es solo UN TRAMO de la reunión. "
+                                     "Si el tramo no dice nada sobre la pregunta, respondé "
+                                     f"exactamente SIN DATOS.\n\nTRAMO:\n{p}", user)
                         for p in parts)
-            if "SIN DATOS" not in a.upper()]
+            if "SIN DATOS" not in a.upper() and NO_HABLO.lower() not in a.lower()]
     if not hits:
-        return "No encontré nada sobre eso en esta sesión."
+        return NO_HABLO
+    if len(hits) == 1:
+        return hits[0]
     return chat(client, "Unificá en español estas respuestas parciales sobre la misma reunión "
-                        "en una sola, sin repetir.", f"PREGUNTA: {q}\n\n" + "\n\n".join(hits))
+                        "en una sola, sin repetir: primero la respuesta directa (1 a 3 frases), "
+                        "después hasta 4 bullets de evidencia. Conservá tal cual las citas "
+                        "[mm:ss] y los nombres. Sin tablas ni encabezados.",
+                f"PREGUNTA: {q}\n\n" + "\n\n---\n\n".join(hits))
 
 
 def minuta_text(client, s):
@@ -5228,7 +5273,7 @@ class Api:
         if not s.get("transcript"):
             return {"ok": False, "msg": "Esta sesión no tiene transcripción."}
         try:
-            a = ask_text(self._chat(), s["transcript"], q)
+            a = ask_text(self._chat(), dialog_timed(s), q, s.get("chat"))
         except Exception as e:
             log.exception("chat de %s", sid)
             return {"ok": False, "msg": humano(e)}
@@ -5236,6 +5281,11 @@ class Api:
         # respuesta de otra pregunta que terminara en el medio
         _patch(sid, lambda s: s.update(chat=(s.get("chat") or []) + [{"q": q, "a": a}]))
         return {"ok": True, "a": a}
+
+    def clear_chat(self, sid):
+        """«Borrar conversación»: el chat vuelve a empezar, sin historial."""
+        _patch(sid, chat=[])
+        return {"ok": True}
 
 
 def set_dpi_aware():
@@ -6065,6 +6115,43 @@ def selftest():
     assert "inválida" in humano(e401) and "Cuota del día" in humano(tpd)
     assert "minuto" in humano(minuto) and humano(Exception("raro")) == "raro"
     assert "Sin conexión" in humano(type("APIConnectionError", (Exception,), {})())
+
+    # Chat de la sesión: minutos en la transcripción, historial corto y por tramos
+    assert dialog_timed({"turns": [{"t": 75.4, "who": "Ana", "text": "hola"},
+                                   {"t": 3600, "who": "", "text": "x"}]}) == \
+        "[01:15] Ana: hola\n\n[60:00] x"
+    assert dialog_timed({"turns": [{"who": "Yo", "text": "a"}], "transcript": "Yo: a"}) == "Yo: a"
+    calls = []
+    hist = [{"q": f"p{i}", "a": "r" * 900} for i in range(5)]
+    assert _ask(fake_chat("ok", calls), "[00:12] Ana: el viernes", "¿y quién?", hist) == "ok"
+    assert len(calls) == 1
+    sys_, usr = (m["content"] for m in calls[0]["messages"])
+    assert sys_.startswith(ASK_SYS) and "[00:12] Ana" in sys_
+    assert "p1" not in usr and "p2" in usr and "p4" in usr and usr.endswith("PREGUNTA: ¿y quién?")
+    assert "r" * ASK_HIST_CHARS in usr and "r" * (ASK_HIST_CHARS + 1) not in usr
+    calls = []                                    # por tramos: lo que no dice nada se descarta
+    fc = fake_chat(["SIN DATOS", "- **Ana** [00:12]: sí", "SIN DATOS"], calls)
+    fc.trozo = len(ASK_SYS) + 2300
+    largo = "\n\n".join(c * 1500 for c in "abc")
+    assert _ask(fc, largo, "¿qué?") == "- **Ana** [00:12]: sí" and len(calls) == 3
+    calls = []
+    fc = fake_chat(["- uno", "SIN DATOS", "- dos", "SIN DATOS", "junto"], calls)
+    fc.trozo = len(ASK_SYS) + 2300
+    assert _ask(fc, "\n\n".join(c * 1500 for c in "abc") + "\n\n" + "d" * 1500, "¿qué?") == "junto"
+    assert "[mm:ss]" in calls[-1]["messages"][0]["content"] and "- uno" in calls[-1]["messages"][1]["content"]
+    fc = fake_chat("SIN DATOS")
+    fc.trozo = len(ASK_SYS) + 2300
+    assert _ask(fc, largo, "¿qué?") == NO_HABLO
+    store_session({"id": "sq", "transcript": "Ana: hola", "turns": [{"t": 5, "who": "Ana",
+                   "text": "hola"}], "chat": [{"q": "antes", "a": "algo"}]})
+    calls, chat_real = [], api._chat
+    api._chat = lambda: fake_chat("- **Ana** [00:05]: hola", calls)
+    assert api.ask("sq", "¿quién saludó?") == {"ok": True, "a": "- **Ana** [00:05]: hola"}
+    assert "[00:05] Ana: hola" in calls[0]["messages"][0]["content"]
+    assert "P: antes" in calls[0]["messages"][1]["content"]
+    assert len(load_session("sq")["chat"]) == 2
+    assert api.clear_chat("sq")["ok"] and load_session("sq")["chat"] == []
+    api._chat = chat_real
 
     # 7.2 y 6.3: los tramos ven las notas y quién es quién hasta ahora, piden menos salida y
     # piensan en low; el acta recibe la fecha

@@ -5,6 +5,16 @@ El detalle y el *por qué* de cada decisión están en los mensajes de commit (`
 
 ## [Sin publicar]
 
+### Agregado
+
+- **El Chat de una sesión ahora es un chat de preguntas y respuestas.** Primero contesta la
+  respuesta directa y después las citas de **quién** lo dijo y en qué [mm:ss]. Un clic en el
+  minuto salta a la transcripción y reproduce el audio desde ahí. Entiende preguntas de
+  seguimiento («¿y quién lo dijo?»), porque recuerda las 3 anteriores, y responde «No se habló de
+  eso en esta sesión.» cuando no se habló del tema.
+- En el Chat: burbujas, puntos mientras piensa, copiar cada respuesta, «Borrar conversación» y
+  sugerencias con los temas del acta. Si una pregunta falla, vuelve al cuadro para reintentarla.
+
 ### Cambiado
 
 - **El notch recuerda dónde lo dejaste**, también en otro monitor: arrastrándolo más allá del
